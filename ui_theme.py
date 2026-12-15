@@ -396,6 +396,9 @@ class Combo(QComboBox):
         self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.setMinimumContentsLength(18)
 
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt name)
+        return QSize(min(240, super().minimumSizeHint().width()), super().minimumSizeHint().height())
+
     def showPopup(self) -> None:  # noqa: N802 (Qt name)
         self.view().setMinimumWidth(self.view().sizeHintForColumn(0) + 24)
         super().showPopup()
