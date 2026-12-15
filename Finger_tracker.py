@@ -2117,7 +2117,7 @@ class MainWindow(QMainWindow):
         self.tune_button = QPushButton("Open settings")
         self.tune_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.tune_button.clicked.connect(lambda: self.open_page("settings"))
-        handover = QPushButton("Caregiver lock and note")
+        handover = QPushButton("Lock and note")
         handover.setCursor(Qt.CursorShape.PointingHandCursor)
         handover.clicked.connect(lambda: self.open_page("help"))
         row.addWidget(self.tune_button)
