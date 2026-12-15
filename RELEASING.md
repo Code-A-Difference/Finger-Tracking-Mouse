@@ -11,7 +11,8 @@ themselves.
 
 1. Set `APP_VERSION` in `app_version.py` (for example `2.2.1`). The build
    refuses a tag that doesn't match it.
-2. Add a section to `CHANGES.md`.
+2. Add a section to `CHANGES.md`, and put the same news in short at the top of
+   `packaging/release-notes.md`: the app shows it when offering the update.
 3. Commit, push, and wait for the **Build, test and release** workflow to go
    green on `main`.
 4. Tag and push the tag:

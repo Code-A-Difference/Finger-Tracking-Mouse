@@ -3,11 +3,11 @@
 # then fetch the hand model once:           python tools/fetch_model.py
 
 # MediaPipe 1.0.1 can abort while opening Tasks models on macOS when its
-# Metal graph service is unavailable. Keep the known-working 0.10.14 Tasks
-# runtime on both Apple silicon and Intel Macs; newer MediaPipe remains on
+# Metal graph service is unavailable. Keep to the 0.10 Tasks runtime (0.10.14,
+# used until 2.8.1, was removed from PyPI) on both Apple silicon and Intel Macs; newer MediaPipe remains on
 # Windows and Linux. The model and application code stay the same.
 mediapipe==1.0.1; sys_platform != "darwin"
-mediapipe==0.10.14; sys_platform == "darwin"
+mediapipe==0.10.15; sys_platform == "darwin"
 opencv-contrib-python==5.0.0.93; sys_platform != "darwin"
 opencv-contrib-python==4.11.0.86; sys_platform == "darwin"
 numpy<2; sys_platform == "darwin"

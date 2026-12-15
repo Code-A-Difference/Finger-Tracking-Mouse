@@ -5,7 +5,7 @@ installer builders. Bump APP_VERSION and tag v<APP_VERSION> to publish.
 """
 
 APP_NAME = "Finger Mouse"
-APP_VERSION = "2.8.1"
+APP_VERSION = "2.9.0"
 APP_ID = "app.fingermouse.desktop"          # macOS bundle id / Linux app id
 PUBLISHER = "Code-A-Difference"
 PUBLISHER_URL = "https://codeadifference.ct.ws/projects/finger-tracking-mouse/"

@@ -1,6 +1,6 @@
 # What changed
 
-## Unreleased
+## 2.9.0
 
 - **One settings page.** Ten pages are now four: Home, Set up, Settings and Help. Settings only shows what matters
   for the way of steering in use, and rarely needed options are behind "More options".
@@ -10,7 +10,7 @@
 - **Easier to see and hear.** Three text sizes, high contrast, pointer ring size and colour, and optional sounds.
 - **Start with the computer** (off by default), so nobody has to press Start.
 - **Simpler settings.** Rows of sliders are now a few plain choices (Speed, Steadiness, Pinch sensitivity, Click
-  timing, Typing speed). Numbers you had set yourself are kept and shown as "Your earlier setting".
+  timing, Typing speed). Numbers you had set yourself are kept until you pick one.
 - **Set my position.** A live picture with an outline to fit your face into. It moves on by itself.
 - **Calibration starts by itself** after a countdown, and the short version is now the default. A longer one is
   offered afterwards.
@@ -40,12 +40,10 @@
   defaults keeps the eye calibration.
 - How long to wink, and how long to hold before dragging, can be set again.
 
-## Unreleased
-
 ### A new window, built for caregivers
 - The window now works like the system's own Settings app, in light or dark
-  to match the system: a sidebar with **Home**, **Set up** and a page for
-  each group of settings, instead of one window and nine tabs.
+  to match the system: a sidebar with a few pages, instead of one window and
+  nine tabs.
 - **Home** is for the person using Finger Mouse: a big status anyone can
   read from their seat ("Head pointer is on", "Can't see a face"), what to
   do to click, and one large Start/Stop button.
