@@ -103,3 +103,17 @@ def test_caregiver_pin_is_stored_hashed_and_checked():
 def test_a_malformed_pin_is_dropped_so_the_lock_still_opens_by_holding():
     s = st.validate({"caregiver_lock": True, "caregiver_pin": "1234"})
     assert s.caregiver_lock and s.caregiver_pin == ""
+
+
+def test_damaged_files_never_stop_the_app_and_are_kept(tmp_path, monkeypatch):
+    import app_settings as a
+
+    path = tmp_path / "settings.json"
+    path.write_text('{"version": "two", "reach": 70}', encoding="utf-8")
+    assert a.load(path).reach == 70
+    path.write_text("{ half a fi", encoding="utf-8")
+    assert a.load(path) == a.Settings()
+    assert (tmp_path / "settings.json.damaged").read_text(encoding="utf-8") == "{ half a fi"
+    monkeypatch.setattr(a, "config_dir", lambda: tmp_path)
+    a.signs_path().write_bytes(b"\xff\xfe\x80bad")
+    assert a.load_signs_text() == ""

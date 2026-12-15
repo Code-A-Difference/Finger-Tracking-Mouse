@@ -563,7 +563,7 @@ class GazeCalibration:
     MIN_SAMPLES = 6
     MIN_SAMPLES_V3 = 20
     RIDGE = 1e-4                                    # v1/v2
-    RIDGE_GRID = (1e-4, 1e-3, 1e-2, 3e-2, 1e-1)     # v3, chosen by cross-validation
+    RIDGE_GRID = (1e-4, 1e-3, 1e-2, 3e-2, 1e-1, 3e-1)     # v3, chosen by cross-validation
 
     def __init__(self) -> None:
         self.coeffs_x: Optional[list[float]] = None
@@ -687,14 +687,17 @@ class GazeCalibration:
         rows = [[r[0]] + [v / s for v, s in zip(r[1:], self.scale)] for r in raws]
 
         # Pick the ridge by 5-fold cross-validation: the setting that best
-        # predicts samples it wasn't fitted on.
+        # predicts places it wasn't fitted on. Readings of the same dot stay in
+        # the same fold, or it would be marked on an answer it had already seen.
         folds = 5
+        order: dict = {}
+        fold = [order.setdefault(tuple(t), len(order)) % folds for t in targets]
         best = None
         for ridge in self.RIDGE_GRID:
             err = 0.0
             for k in range(folds):
-                tr = [i for i in range(len(rows)) if i % folds != k]
-                te = [i for i in range(len(rows)) if i % folds == k]
+                tr = [i for i in range(len(rows)) if fold[i] != k]
+                te = [i for i in range(len(rows)) if fold[i] == k]
                 fit = self._weighted_fit([rows[i] for i in tr], [targets[i] for i in tr], [weights[i] for i in tr], ridge)
                 if fit is None:
                     err = float("inf")
@@ -724,10 +727,16 @@ class GazeCalibration:
     def apply(self, x: Sequence[float], head: Optional[tuple[float, float]] = None) -> Optional[tuple[float, float]]:
         """The screen position (clamped 0–1) for ``gaze_features(...)``, or,
         for older callers, a bare offset and head. None before calibration."""
+        point = self.point(x, head)
+        return None if point is None else (max(0.0, min(1.0, point[0])), max(0.0, min(1.0, point[1])))
+
+    def point(self, x: Sequence[float], head: Optional[tuple[float, float]] = None) -> Optional[tuple[float, float]]:
+        """``apply`` before the result is held to the screen: how far past an
+        edge they seem to look matters when correcting for where they sit."""
         if not self.is_calibrated:
             return None
         px, py = self._raw_point(x, head)
-        return (max(0.0, min(1.0, px)), max(0.0, min(1.0, py)))
+        return (max(-0.5, min(1.5, px)), max(-0.5, min(1.5, py)))
 
     def recentre(self, x: Sequence[float], target: tuple[float, float] = (0.5, 0.5)) -> bool:
         """You're looking at ``target``: shift the whole mapping so that's where
@@ -797,6 +806,18 @@ class GazeCalibration:
         return cal
 
 
+def dot_readings(readings: Sequence[tuple], parts: int = 5, blink_limit: float = 0.35) -> list[tuple]:
+    """One calibration dot -> up to ``parts`` steady readings, from different
+    moments of looking at it. A short calibration has too few dots to fit the
+    mapping from one reading each, and several show it what is only jitter."""
+    usable = [r for r in readings if r[2] < blink_limit]
+    if len(usable) < 5:
+        return []
+    # even a slow camera's five frames give three, so nine dots are always enough to fit
+    parts = max(3, min(parts, len(usable) // 3))
+    return [_median_reading(usable[i::parts]) for i in range(parts)]
+
+
 def steady_reading(readings: Sequence[tuple], blink_limit: float = 0.35) -> Optional[tuple]:
     """One calibration dot's worth of frames -> one reading.
 
@@ -807,9 +828,10 @@ def steady_reading(readings: Sequence[tuple], blink_limit: float = 0.35) -> Opti
     (features_or_offset, head), or None if too few usable frames were left.
     """
     usable = [r for r in readings if r[2] < blink_limit]
-    if len(usable) < 5:
-        return None
+    return _median_reading(usable) if len(usable) >= 5 else None
 
+
+def _median_reading(usable: Sequence[tuple]) -> tuple:
     def med(values: list[float]) -> float:
         v = sorted(values)
         mid = len(v) // 2
@@ -826,9 +848,13 @@ class DwellClick:
     pinch. A real gaze never sits at one exact pixel, so "still" means
     within ``radius`` of a rolling anchor, not motionless; drifting past the
     radius re-anchors instead of cancelling, so an unsteady gaze still gets
-    there. Firing needs looking away and back (past ``radius``) before it can
-    fire again, so it can't repeat by staring.
+    there. After firing, the gaze has to leave that spot (past ``radius``) and
+    stay away for ``AWAY_SECONDS`` before it can fire again: a blink or a
+    frame where the face was missed is not looking away, so staring at a
+    button never presses it twice.
     """
+
+    AWAY_SECONDS = 0.2
 
     def __init__(self, hold_seconds: float = 0.7, radius: float = 0.035) -> None:
         self.hold_seconds = hold_seconds
@@ -842,18 +868,28 @@ class DwellClick:
     def reset(self) -> None:
         self._anchor: Optional[Point] = None
         self._since: Optional[float] = None
-        self._armed = True   # must move away from the last click point before it can fire again
+        self._fired: Optional[Point] = None    # clicked here; nothing more until they look away
+        self._away: Optional[float] = None     # when the gaze left it
 
     def progress(self, now: float) -> float:
-        if self._since is None or not self._armed:
+        if self._since is None or self._fired is not None:
             return 0.0
         return max(0.0, min(1.0, (now - self._since) / self.hold_seconds))
 
     def update(self, position: Optional[Point], now: float) -> bool:
         """Feed one frame's (smoothed, calibrated) gaze point. True = click now."""
-        if position is None:
-            self.reset()
+        if position is None:             # no face for a moment: start the hold again, but remember the click
+            self._anchor = self._since = self._away = None
             return False
+        if self._fired is not None:
+            if math.hypot(position[0] - self._fired[0], position[1] - self._fired[1]) <= self.radius:
+                self._away = None
+                return False
+            if self._away is None:
+                self._away = now
+            if now - self._away < self.AWAY_SECONDS:
+                return False
+            self._fired = self._away = self._anchor = None
         if self._anchor is None:
             self._anchor = position
             self._since = now
@@ -862,13 +898,9 @@ class DwellClick:
         if moved > self.radius:
             self._anchor = position
             self._since = now
-            self._armed = True
-            return False
-        if not self._armed:
             return False
         if self._since is not None and now - self._since >= self.hold_seconds:
-            self._armed = False
-            self._since = now   # so progress() doesn't jump back to 100% mid-cooldown
+            self._fired = position
             return True
         return False
 

@@ -94,7 +94,8 @@ def correct_gaze(point: tuple[float, float], reference: FacePose, pose: FacePose
                  screen_mm: tuple[float, float] = DEFAULT_SCREEN_MM) -> tuple[float, float]:
     """``point`` is where the calibration says they're looking (0-1 of the
     screen), which assumes they still sit at ``reference``. Return where they're
-    really looking from ``pose``.
+    really looking from ``pose``, held to the screen. Pass a point that has NOT been
+    held to the screen yet, or an edge they can still see becomes unreachable.
 
     The same eye angle now starts from a different spot (they moved sideways or
     up and down) and covers more or less screen (further or closer). The change

@@ -4,8 +4,7 @@ Control your computer's real mouse pointer with one hand and a webcam: point
 to move, pinch to click, pinch and hold to drag, raise two fingers to scroll.
 Or switch to **eye tracking**: look where you want the pointer, and click by
 holding your gaze still or blinking. Built for people who find a physical
-mouse hard to use. Everything runs on your own computer; no video leaves it,
-and it doesn't need the internet.
+mouse hard to use. Everything runs on your own computer; no video leaves it.
 
 ## Download
 
@@ -21,7 +20,9 @@ latest [release](https://github.com/Code-A-Difference/Finger-Tracking-Mouse/rele
 | macOS 13+, Intel | `FingerMouse-macos-x64.dmg`, drag to Applications |
 | Linux x86-64 (glibc 2.35+, X11) | `FingerMouse-linux-x86_64.AppImage`, `chmod +x`, then run |
 
-Once installed, Finger Mouse runs entirely offline.
+Once installed, Finger Mouse works without the internet. When there is a
+connection it asks GitHub once, at startup, whether a newer version is out;
+turn that off under **Advanced**. Nothing about you is sent.
 
 ## Using it
 
@@ -31,8 +32,12 @@ Once installed, Finger Mouse runs entirely offline.
 | Quick pinch (thumb + index), then open | left-click **where the pinch began** |
 | Pinch and hold (0.42 s by default), move, open | press, drag, drop |
 | Index and middle fingers up, move up or down | scroll, further from where you started is faster |
-| Move your real mouse | pause hand control for a moment |
-| Esc, or **Stop** | stop |
+| Move your real mouse | take over; Finger Mouse carries on a moment after you stop |
+| Hold Esc for a second (Windows) | stop, whichever app you are in |
+| Esc in the Finger Mouse window, or **Stop** there or in the tray menu | stop |
+
+While another app is in front, a small camera window sits in the corner of the
+screen. Drag it anywhere, or turn it off under **Pointer**.
 
 **Clicks land where you meant.** As your fingers close, pointer smoothing
 tightens so the pinch itself barely moves the pointer. The click point is
@@ -54,7 +59,9 @@ dead zone, a speed cap and a gentle start.
 ### Head pointer
 
 A third way to steer, for anyone who can move their head more easily than a
-hand: **Set up → Head pointer**. No calibration.
+hand: **Set up → Head pointer**. No calibration: **Set my position…** shows
+the person in an outline and says how to move until they fit it. Leaning in or
+out doesn't move the pointer; shifting sideways does, so re-centre after that.
 
 - **Your nose steers.** It's the steadiest point on a face, talking or
   smiling doesn't move it, and it's measured in face widths, so sitting
@@ -91,7 +98,7 @@ It recognises *your* hand by comparing it with what you showed it, and it
 won't type anything when a sign doesn't clearly match one you taught. J and
 Z (moving letters) are taught and recognised by the shape they end on.
 Letters that look alike (M/N, A/S/E/T) are the hardest: teach them
-carefully, and raise **Certainty** if they get mixed up.
+carefully, and set **Typing speed** to Careful if they get mixed up.
 
 ### Eye tracking
 
@@ -102,11 +109,16 @@ without moving your eyes hardly changes it, which is what lets a short
 calibration turn it into an accurate screen position.
 
 1. Choose eye gaze in Set up, press Start, then **Calibrate…** (Set up,
-   step 3, or the Eye gaze page) and look at each dot as it appears.
+   step 3, or the Eye gaze page). Fit your face in the outline, and it starts
+   by itself: look at each of 13 rings until it moves on, about half a minute.
+   A longer, more exact calibration is offered afterwards.
 2. **Click by holding your gaze still** (the default), by a **deliberate
    blink**, or either, an ordinary quick blink doesn't count, only one held
    past a threshold. Dwelling tolerates a little drift rather than demanding
    a frozen stare, and won't click twice in a row without looking away first.
+
+It allows for sitting a little to one side, nearer or further than when you
+calibrated (assuming the camera is at the top centre of the screen).
 
 It's happiest with your head reasonably still and facing the camera; a head
 turn can throw off the mapping more than hand tracking's equivalent wobble
@@ -124,7 +136,7 @@ Mouse`, or `~/.config/Finger Mouse`):
 
 - **Head pointer, Sign language, Hand gestures, Eye gaze:** the settings for
   each way of steering, with a button to switch to it.
-- **Hand gestures** also has the optional **hide gesture** (off by default):
+- **Advanced** also has the optional **hide gesture** (off by default):
   hold up only your middle finger to stop tracking and hide Finger Mouse to
   the tray, minimise it, or quit it. It asks for confirmation before it can
   be turned on, and it never touches other apps.
@@ -135,7 +147,7 @@ Mouse`, or `~/.config/Finger Mouse`):
   *Caregiver* at the bottom of the sidebar for 3 seconds, plus an optional
   PIN, to open setup again) and a **handover note** describing how this
   person uses Finger Mouse, ready to copy into a care plan or an email.
-- **Advanced:** tracking points and gesture name in the preview, a
+- **Advanced:** swapping the winks if they come out the wrong way round, a
   diagnostics line, detailed logging, the log folder, update notices, and
   Restore defaults.
 
@@ -146,12 +158,9 @@ wherever the system provides them. Software cameras (OBS, NDI, and the like)
 are marked *virtual*, and **Automatic** tries real cameras first, because
 virtual ones often come first in the list and show a blank picture.
 
-- **Resolution:** pick one, or ask the camera which it actually supports.
-- **Zoom** and the **driver settings window** appear only when the camera's
-  driver really offers them.
 - **Field of view** is set by the lens and can't be widened in software;
   Finger Mouse never crops or stretches the picture to fake it. Some cameras
-  show a wider area in 16:9 modes such as 1280×720, which is the default.
+  show a wider area in 16:9 modes such as 1280×720, which is what it asks for.
 - **Phone as a camera:** DroidCam, Iriun and similar apps (and Continuity
   Camera on a Mac) add your phone as a normal camera in the list. Apps that
   publish a video address over Wi-Fi (IP Webcam and others) work through

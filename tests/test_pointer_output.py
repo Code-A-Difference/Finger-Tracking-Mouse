@@ -203,3 +203,80 @@ def test_typing_and_keys_reach_the_backend_in_order():
     settle(out)
     out.stop()
     assert [c for c in rec.calls if c[0] in ("type", "key")] == [("type", "h"), ("type", "i"), ("key", "backspace"), ("type", " ")]
+
+
+# -- found in the December 2026 audit -------------------------------------------
+
+class RealMouse(Recorder):
+    """A pointer a helper can push; it stays where the last move or push left it."""
+    refuse = False
+    down = False
+
+    def position(self):
+        return self.pos
+
+    def move(self, x, y, dragging):
+        super().move(x, y, dragging)
+        self.pos = (x, y)
+
+    def button(self, down, x, y, *rest):
+        if self.refuse:
+            raise OSError(5, "access denied")
+        super().button(down, x, y, *rest)
+        self.down = down
+
+
+@pytest.mark.parametrize("step", [4, 10, 30])             # at 30 a second: 120, 300 and 900 px/s
+def test_a_helper_can_take_over_at_any_speed_and_keeps_it_while_moving(output, step):
+    b = RealMouse()
+    out = output(b)
+    out.OVERRIDE_PAUSE = 1.0
+    out.move(500, 400)
+    settle(out)
+    pulled_back_late = 0
+    for i in range(50):
+        before = b.pos
+        out.move(500, 400)
+        settle(out)
+        if i > 15 and b.pos != before:
+            pulled_back_late += 1
+        b.pos = (b.pos[0] + step, 400)
+        time.sleep(0.033)
+    assert pulled_back_late == 0 and out.paused
+    time.sleep(1.4)
+    assert not out.paused                                 # they let go: the person steers again
+
+
+def test_rounding_never_looks_like_a_helper(output):
+    b = RealMouse()
+    out = output(b)
+    for i in range(80):
+        out.move(100 + i, 100)
+        settle(out)
+        b.pos = (b.pos[0] + 1, b.pos[1] - 1)
+    assert not out.paused
+
+
+def test_a_helper_taking_over_mid_drag_drops_it(output):
+    b = RealMouse()
+    out = output(b)
+    out.press(100, 100)
+    settle(out)
+    b.pos = (400, 300)
+    out.move(105, 100)
+    settle(out)
+    assert out.paused and not out.button_down and not b.down and b.pos == (400, 300)
+
+
+def test_a_refused_release_is_tried_again_until_it_works(output):
+    b = RealMouse()
+    out = output(b)
+    out.press(1, 1)
+    settle(out)
+    b.refuse = True                                       # an administrator prompt is on screen
+    out.release()
+    settle(out)
+    assert out.button_down and b.down
+    b.refuse = False
+    time.sleep(0.5)
+    assert not out.button_down and not b.down

@@ -95,6 +95,7 @@ class TrackingEngine(threading.Thread):
         self._settings_lock = threading.Lock()
         self.grabber: Optional[FrameGrabber] = None
         self.tracker: Any = None
+        self._last_seq = 0
 
         s = settings
         self.pinch = PinchGesture(s.pinch_threshold / 100, s.pinch_hold_ms / 1000, s.click_stability,
@@ -111,7 +112,10 @@ class TrackingEngine(threading.Thread):
         self.last_gaze_offset: Optional[tuple[float, float]] = None   # read by the calibration dialog
         self.last_gaze_head: tuple[float, float] = (0.0, 0.0)
         self.last_gaze_blink: float = 0.0
-        self.last_gaze_features: Optional[tuple[float, ...]] = None
+        self.last_gaze_features: Optional[tuple[float, ...]] = None   # None = no eyes in view right now
+        self.gaze_seq = 0                # bumps with every new reading, so none is counted twice
+        self.calibrating = False         # a set-up screen is open: keep measuring, leave the pointer alone
+        self._open_points: list[tuple[float, tuple[int, int]]] = []   # where they looked, just before now
         self._blink_since: Optional[float] = None
         self._blink_fired = False
 
@@ -199,16 +203,15 @@ class TrackingEngine(threading.Thread):
         self._start_grabber()
         if not self._make_tracker():
             return
-        last_seq = 0
         errors_in_row = 0
         while not self._halt.is_set():
             self._apply_pending_settings()
-            frame = self.grabber.wait_frame(last_seq, 0.2) if self.grabber else None
+            frame = self.grabber.wait_frame(self._last_seq, 0.2) if self.grabber else None
             now = self.clock()
             if frame is None:
                 self._no_frame(now)
                 continue
-            last_seq = frame.seq
+            self._last_seq = frame.seq
             self.loop_started = now
             try:
                 self._process(frame.image, frame.captured_at)
@@ -239,6 +242,7 @@ class TrackingEngine(threading.Thread):
             self.grabber.stop()   # a grabber stuck in a driver call is abandoned, not waited on
         s = self.settings
         source = make_source(s.camera, s.camera_resolution, s.camera_zoom, s.stream_url, self.cameras)
+        self._last_seq = 0        # every grabber counts its frames from the start
         self.grabber = self.grabber_factory(source, self._on_camera_status)
         self.grabber.start()
 
@@ -287,6 +291,12 @@ class TrackingEngine(threading.Thread):
         self.output.pause_on_physical_mouse = new.pause_on_physical_mouse
         if not new.click_enabled and old.click_enabled:
             self._send(self.pinch.cancel())
+        if new.head_mouth_action != old.head_mouth_action:
+            self._drop_head_drag()         # the mouth means something else now: let go of what it held
+            self.mouth.reset()
+            self._head_scroll_ref = None
+        if new.head_smile_action != "pause":
+            self._head_paused = False      # nothing could un-pause it any more
         if new.screen != old.screen:
             self._desktop_checked = -1e9
         if new.tracking_mode != old.tracking_mode:
@@ -519,7 +529,9 @@ class TrackingEngine(threading.Thread):
         self._face_frames = 0
         self.snap.reset()
         self.gaze_filter.reset()
-        self.dwell.reset()
+        self.dwell.update(None, now)
+        self.last_gaze_features = None     # or Re-centre would use where they looked before they left
+        self._open_points.clear()
         self._blink_since = None
         self._blink_fired = False
         if self._camera_state == "connected":
@@ -533,10 +545,16 @@ class TrackingEngine(threading.Thread):
         self.last_gaze_blink = m.blink
         features = gaze_features(m.offset, m.head, m.per_eye, m.openness)
         self.last_gaze_features = features
+        self.gaze_seq += 1
         left, top, width, height = self._desktop_rect(now)
         paused = self.output.paused
+        if self.calibrating:
+            self.dwell.reset()
+            self._blink_since, self._last_cursor = None, None
+            self._gesture, self._label = "gazing", "Calibrating"
+            return
 
-        screen_pt = self.gaze_calibration.apply(features)
+        screen_pt = self.gaze_calibration.point(features)
         if screen_pt is None:
             self.dwell.reset()
             self._blink_since = None
@@ -546,6 +564,9 @@ class TrackingEngine(threading.Thread):
         # they've shifted or leaned since calibrating: allow for it
         if self.reference_pose is not None and self.face_pose is not None:
             screen_pt = body_position.correct_gaze(screen_pt, self.reference_pose, self.face_pose, self.screen_mm)
+        screen_pt = (max(0.0, min(1.0, screen_pt[0])), max(0.0, min(1.0, screen_pt[1])))
+        if self._eyes_closing(m.blink, now, paused):
+            return
         fx, fy = self.gaze_filter(screen_pt[0], screen_pt[1], now)
         steady = (fx, fy)                      # dwell judges steadiness on the real gaze, not the snapped point
         if s.snap_enabled:
@@ -560,26 +581,47 @@ class TrackingEngine(threading.Thread):
         else:
             self.dwell.reset()
 
-        # A deliberate blink held for eye_blink_ms, not the quick blinks
-        # everyone does while just looking around.
-        blink_clicked = False
-        if s.eye_click_mode in ("blink", "both") and not paused and m.blink > 0.6:
-            if self._blink_since is None:
-                self._blink_since = now
-            elif not self._blink_fired and now - self._blink_since >= s.eye_blink_ms / 1000:
-                blink_clicked = True
-                self._blink_fired = True
-        else:
-            self._blink_since = None
-            self._blink_fired = False
-
         if not paused and position != self._last_cursor:
             self.output.move(*position)
         self._last_cursor = position
-        if (dwell_clicked or blink_clicked) and not paused:
+        self._open_points = [p for p in self._open_points if now - p[0] < 0.6] + [(now, position)]
+        if dwell_clicked and not paused:
             self.output.click(*position)
             self.post("gesture", "click")
         self._update_eye_label(True, now, paused)
+
+    def _eyes_closing(self, blink: float, now: float, paused: bool) -> bool:
+        """The lids are down: True = leave the pointer where it is this frame.
+
+        A closing lid drags the gaze reading down the screen, so the pointer
+        goes back to where they looked just before and a deliberate blink
+        (held for eye_blink_ms, not the quick ones everybody does) clicks there.
+        """
+        s = self.settings
+        if blink <= 0.6:
+            self._blink_since, self._blink_fired = None, False
+            return False
+        if self._blink_since is None:
+            self._blink_since = now
+            # the lid was already on its way down for the last few frames
+            before = [p for t, p in self._open_points if now - t >= 0.12]
+            point = before[-1] if before else self._last_cursor
+            if point is not None and point != self._last_cursor:
+                if not paused:
+                    self.output.move(*point)
+                self._last_cursor = point
+        clicks = s.eye_click_mode in ("blink", "both")
+        held = now - self._blink_since
+        if clicks and not paused and not self._blink_fired and held >= s.eye_blink_ms / 1000:
+            self._blink_fired = True
+            if self._last_cursor is not None:
+                self.output.click(*self._last_cursor)
+                self.post("gesture", "click")
+        # Some people's eyes read as nearly shut when they look down: don't freeze on them for good.
+        if held > (s.eye_blink_ms / 1000 if clicks else 0.0) + 0.5:
+            return False
+        self._update_eye_label(True, now, paused)
+        return True
 
     # -- sign-language typing -------------------------------------------------
     def reload_signs(self) -> None:
@@ -614,7 +656,7 @@ class TrackingEngine(threading.Thread):
             self.post("typed", typed)
 
         if not self.sign_book.taught:
-            g, text = "uncalibrated", "No signs taught yet, Settings → Sign language → Teach signs"
+            g, text = "uncalibrated", "No signs taught yet: open Sign language typing, then Teach signs"
         elif features is None:
             g, text = "no_hand", "Show your signing hand to the camera"
         elif self.teaching:
@@ -633,6 +675,11 @@ class TrackingEngine(threading.Thread):
         relative mode puts the pointer back in the middle of the screen."""
         self._head_recentre = True
 
+    def _drop_head_drag(self) -> None:
+        if self._head_dragging:
+            self.output.release()
+            self._head_dragging = False
+
     def _head_absent(self, now: float) -> None:
         self._face_frames = 0
         self.snap.reset()
@@ -642,9 +689,7 @@ class TrackingEngine(threading.Thread):
         self.smile.reset()
         self._blink_since = None
         self._blink_fired = False
-        if self._head_dragging:
-            self.output.release()
-            self._head_dragging = False
+        self._drop_head_drag()
         self._head_scroll_ref = None
         if self._camera_state == "connected":
             self._gesture, self._label = "no_face", "Look at the camera"
@@ -659,6 +704,11 @@ class TrackingEngine(threading.Thread):
             self._head_recentre = False
             self.head.recentre()
             self._head_pos = (left + width / 2, top + height / 2)
+        elif paused:
+            # someone has the real mouse: carry on from wherever they leave the pointer
+            self._drop_head_drag()
+            if self.head.mode != "absolute":
+                self._head_pos = None
         if self._head_pos is None:
             try:
                 cur = self.output.backend.position()
@@ -671,9 +721,7 @@ class TrackingEngine(threading.Thread):
         if s.head_smile_action != "off" and self.smile.update(m.smile, now) == "start":
             if s.head_smile_action == "pause":
                 self._head_paused = not self._head_paused
-                if self._head_dragging:
-                    self.output.release()
-                    self._head_dragging = False
+                self._drop_head_drag()
                 self.head.reset()
                 self.post("gesture", "paused" if self._head_paused else "resumed")
             elif not paused and not self._head_paused:
@@ -772,7 +820,7 @@ class TrackingEngine(threading.Thread):
         if paused:
             g, text = "paused", "Paused while you use the mouse"
         elif not calibrated:
-            g, text = "uncalibrated", "Not calibrated yet, Settings → Eye tracking → Calibrate"
+            g, text = "uncalibrated", "Not calibrated yet: open Eye gaze, then Calibrate"
         elif self.dwell.progress(now) > 0:
             g, text = "dwelling", f"Hold your gaze… {int(self.dwell.progress(now) * 100)}%"
         else:

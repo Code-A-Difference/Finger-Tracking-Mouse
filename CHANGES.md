@@ -11,6 +11,27 @@
   leaning no longer moves the head pointer. Calibrate once more to turn the eye correction on.
 - **Camera in the corner.** While tracking, a small camera window stays on top of other apps.
 
+### Fixed
+
+- Calibrating with 13 dots now works at any camera speed, and the dots are in
+  the right places on Windows displays set to 125% or 150%.
+- Tracking carries on at once after the camera reconnects or is changed. It
+  could stay dead for as long as the old camera had been running.
+- A person helping can take over with the real mouse at any speed, keeps it
+  until they stop moving, and can interrupt a drag.
+- Holding Esc for a second stops Finger Mouse from any app (Windows).
+- A deliberate blink clicks where the person was looking, not below it, and
+  staring at one spot no longer clicks again after a blink.
+- The edges of the screen stay reachable after shifting in the seat.
+- Nothing moves or clicks while calibrating, and Re-centre refuses to run when
+  nobody is in view.
+- If Windows refuses to let go of the mouse button, it keeps trying.
+- Changing what the mouth or smile does lets go of what it was doing.
+- Opening Finger Mouse twice shows the copy already running.
+- A damaged settings file is kept as `settings.json.damaged`, and Restore
+  defaults keeps the eye calibration.
+- How long to wink, and how long to hold before dragging, can be set again.
+
 ## Unreleased
 
 ### A new window, built for caregivers

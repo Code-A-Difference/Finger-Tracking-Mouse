@@ -108,7 +108,9 @@ def make_fakes(script):
             script.current = item
             self.last = script.clock.now - age
             self.frames += 1
-            return Frame(np.zeros((360, 640, 3), np.uint8), self.last, after_seq + 1)
+            if self.frames <= after_seq:      # like the real one: only a frame newer than that will do
+                return None
+            return Frame(np.zeros((360, 640, 3), np.uint8), self.last, self.frames)
 
     return FakeGrabber, FakeTracker, grabbers, trackers
 
@@ -408,3 +410,116 @@ def test_sign_mode_with_nothing_taught_types_nothing(monkeypatch):
     monkeypatch.setattr(tracking_engine, "load_signs_text", lambda: "")
     calls, *_ = run([make_hand(extended=("index",))] * 30, settings=Settings(tracking_mode="sign"))
     assert not [c for c in calls if c[0] in ("type", "key")]
+
+
+# -- found in the December 2026 audit -------------------------------------------
+
+def direct(**settings):
+    """An engine to hand measurements to, one by one, without a camera."""
+    class Out:
+        paused = False
+
+        def __init__(self):
+            self.calls = []
+            self.real = (500, 400)
+            self.backend = self
+
+        def desktop_rect(self, _mode):
+            return (0, 0, 1000, 800)
+
+        def position(self):
+            return self.real
+
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            return lambda *a: self.calls.append((name,) + a)
+
+    out, clock = Out(), Clock()
+    engine = TrackingEngine(Settings(**settings), out, [], clock=clock)
+    engine._camera_state = "connected"
+    return engine, out
+
+
+def test_tracking_carries_on_at_once_after_the_camera_restarts():
+    """Each grabber counts from the start; the engine used to wait for it to pass the old count."""
+    frames = [hand(0.4 + i * 0.002) for i in range(60)] + [GAP] * 20 + [hand(0.6 - i * 0.004) for i in range(30)]
+    calls, _out, _events, grabbers, _ = run(frames)
+    assert len(grabbers) >= 2
+    moves = of(calls, "move")
+    assert moves[-1][1] < max(m[1] for m in moves) - 50, "nothing moved after the restart"
+
+
+def eyes(x, y, blink=0.0):
+    import eye_pose
+    return eye_pose.EyeMeasure((x, y), blink, blink, blink, 0.15, (0.0, 0.0), ((x, y), (x, y)), 0.3)
+
+
+def test_a_deliberate_blink_clicks_where_they_looked_not_where_the_lid_dragged_it():
+    e, out = direct(tracking_mode="eye", eye_calibration=_eye_calibration_json(), eye_click_mode="blink", eye_smoothing=0)
+    t = 0.0
+    for _ in range(30):
+        e._eye_present(eyes(0.0, -0.5), t := t + 1 / 30)
+    for i, b in enumerate((0.2, 0.5)):                     # the lid on its way down
+        e._eye_present(eyes(0.0, -0.2 + i * 0.4, b), t := t + 1 / 30)
+    for _ in range(12):
+        e._eye_present(eyes(0.0, 0.9, 0.95), t := t + 1 / 30)
+    clicks = of(out.calls, "click")
+    assert len(clicks) == 1
+    assert abs(clicks[0][1] - 500) < 15 and abs(clicks[0][2] - 0.3 * 799) < 15
+
+
+def test_the_pointer_and_clicks_rest_while_calibrating():
+    e, out = direct(tracking_mode="eye", eye_calibration=_eye_calibration_json(), eye_dwell_ms=300)
+    e.calibrating = True
+    for i in range(60):
+        e._eye_present(eyes(0.0, 0.0), i / 30)
+    assert not out.calls and e._last_cursor is None and e.last_gaze_features is not None
+    e._eye_absent(3.0)
+    assert e.last_gaze_features is None
+
+
+def test_the_edges_stay_reachable_after_shifting_in_the_seat():
+    import body_position as bp
+    e, out = direct(tracking_mode="eye", eye_calibration=_eye_calibration_json(), eye_smoothing=0)
+    e.reference_pose, e.face_pose = bp.FacePose(0, 1, 0.15), bp.FacePose(1, 1, 0.15)     # 63 mm to the right
+    for i in range(30):
+        e._eye_present(eyes(-1.7, 0.0), i / 30)            # past the left edge, before allowing for the shift
+    assert of(out.calls, "move")[-1][1] < 10
+
+
+def head(nose=0.0, mouth=0.0, smile=0.0):
+    import head_pose
+    return head_pose.HeadMeasure((nose, 0.0), 0.15, 0.0, 0.0, mouth, smile)
+
+
+def test_changing_what_the_mouth_or_smile_does_lets_go_of_what_it_was_doing():
+    e, out = direct(tracking_mode="head")
+    for i in range(10):
+        e._head_present(head(mouth=0.8), i / 30)
+    assert of(out.calls, "press") and not of(out.calls, "release")
+    e.update_settings(Settings(tracking_mode="head", head_mouth_action="off"))
+    e._apply_pending_settings()
+    assert of(out.calls, "release")
+
+    e, out = direct(tracking_mode="head", head_smile_action="pause")
+    for i in range(20):
+        e._head_present(head(smile=0.9), i / 30)
+    assert e._head_paused
+    e.update_settings(Settings(tracking_mode="head", head_smile_action="off"))
+    e._apply_pending_settings()
+    assert not e._head_paused
+
+
+def test_the_head_pointer_carries_on_from_where_a_helper_left_the_mouse():
+    e, out = direct(tracking_mode="head", head_smoothing=0, head_dead_zone=0)
+    for i in range(5):
+        e._head_present(head(), i / 30)
+    out.paused, out.real = True, (900, 100)
+    for i in range(5, 15):
+        e._head_present(head(), i / 30)
+    out.paused = False
+    out.calls.clear()
+    e._head_present(head(0.01), 0.5)
+    x, y = out.calls[-1][1:3]
+    assert abs(x - 900) < 60 and abs(y - 100) < 10

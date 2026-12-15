@@ -415,8 +415,9 @@ class PointerOutput(threading.Thread):
     held button was let go by cleanup).
     """
 
-    OVERRIDE_DISTANCE = 40     # px the real pointer must be off ours to count as the user
-    OVERRIDE_PAUSE = 1.5       # s hand control stays paused after that
+    OVERRIDE_DISTANCE = 40     # px someone must push the real pointer to count as taking over
+    OVERRIDE_PAUSE = 1.5       # s hand control stays paused after they stop moving it
+    OVERRIDE_WITHIN = 0.6      # s: pushes closer together than this add up
 
     def __init__(self, backend: PointerBackend, on_event: Optional[Callable[[str, str], None]] = None,
                  pause_on_physical_mouse: bool = True) -> None:
@@ -430,6 +431,11 @@ class PointerOutput(threading.Thread):
         self._button_down = False
         self._last_set: Optional[tuple[int, int]] = None
         self._paused_until = 0.0
+        self.adds_up = True        # several small pushes count as one (off when the target may be off-screen)
+        self._pushed = 0.0
+        self._pushed_at = 0.0
+        self._seen_at: Optional[tuple[int, int]] = None    # the real pointer, while paused
+        self._release_owed = False     # the system refused to let go of the button: keep trying
         self.last_command_at = time.monotonic()
         self.busy_since: Optional[float] = None   # for the freeze watchdog
         self.errors = 0
@@ -503,11 +509,17 @@ class PointerOutput(threading.Thread):
     def run(self) -> None:
         while True:
             with self._cond:
-                while not self._queue and not self._halt:
-                    self._cond.wait(0.5)
+                if not self._queue and not self._halt:
+                    self._cond.wait(0.1 if self.paused or self._release_owed else 0.5)
                 if self._halt and not self._queue:
                     break
-                command = self._queue.popleft()
+                command = self._queue.popleft() if self._queue else None
+            if self._release_owed:
+                self._force_release()
+            if self.paused:
+                self._extend_pause()
+            if command is None:
+                continue
             self.busy_since = time.monotonic()
             try:
                 self._perform(command)
@@ -520,7 +532,21 @@ class PointerOutput(threading.Thread):
             finally:
                 self.busy_since = None
                 self.last_command_at = time.monotonic()
-        self._force_release()
+        for _ in range(10):            # closing with the button held is the one thing that must not happen
+            self._force_release()
+            if not self._button_down:
+                break
+            time.sleep(0.1)
+
+    def _extend_pause(self) -> None:
+        """They're still moving the mouse: the pause runs from when they stop."""
+        try:
+            pos = self.backend.position()
+        except Exception:
+            return
+        if pos is not None and self._seen_at is not None and pos != self._seen_at:
+            self._paused_until = time.monotonic() + self.OVERRIDE_PAUSE
+        self._seen_at = pos
 
     def _user_moved_mouse(self) -> bool:
         """True if the real pointer isn't where we last put it: someone is
@@ -533,7 +559,19 @@ class PointerOutput(threading.Thread):
             return False
         if pos is None:
             return False
-        return max(abs(pos[0] - self._last_set[0]), abs(pos[1] - self._last_set[1])) > self.OVERRIDE_DISTANCE
+        off = max(abs(pos[0] - self._last_set[0]), abs(pos[1] - self._last_set[1]))
+        now = time.monotonic()
+        if now - self._pushed_at > self.OVERRIDE_WITHIN:
+            self._pushed = 0.0
+        if off > 2 and self.adds_up:      # a pixel or two is only rounding
+            # each command puts the pointer back, so a slow push only ever shows a little at a time
+            self._pushed += off
+            self._pushed_at = now
+        if max(off, self._pushed) <= self.OVERRIDE_DISTANCE:
+            return False
+        self._pushed = 0.0
+        self._seen_at = pos
+        return True
 
     def _perform(self, c: _Command) -> None:
         b = self.backend
@@ -544,17 +582,18 @@ class PointerOutput(threading.Thread):
             if self._button_down:
                 pos = self._last_set or (b.position() or (0, 0))
                 b.button(False, *pos)
-                self._button_down = False
+                self._button_down = self._release_owed = False
             return
 
         now = time.monotonic()
-        if not self._button_down and self._user_moved_mouse():
+        if self._user_moved_mouse():
             was_paused = self.paused
+            self._force_release()          # helping someone mid-drag: drop it and step aside
             self._paused_until = now + self.OVERRIDE_PAUSE
             self._last_set = None
             if not was_paused:
                 self.on_event("override", "You moved the mouse, hand control paused for a moment.")
-        if self.paused and not self._button_down:
+        if self.paused:
             return   # the person's own mouse wins; clicks and moves are dropped
         if self._paused_until and not self.paused:
             self._paused_until = 0.0
@@ -613,11 +652,13 @@ class PointerOutput(threading.Thread):
         try:
             pos = self._last_set or self.backend.position() or (0, 0)
             self.backend.button(False, *pos)
+            self._button_down = self._release_owed = False
             self.on_event("released", "")
         except Exception:
-            log.exception("Could not release the mouse button")
-        finally:
-            self._button_down = False
+            # e.g. an administrator prompt is up: still held as far as the system knows, so try again soon
+            if not self._release_owed:
+                log.exception("Could not release the mouse button; will keep trying")
+            self._release_owed = True
 
     def _atexit_release(self) -> None:
         # Last line of defence if the app is closing with the button held.

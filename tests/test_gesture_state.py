@@ -413,6 +413,26 @@ def test_dwell_re_anchors_instead_of_firing_when_the_gaze_jumps():
     assert True not in fired              # needs the full hold time again from here
 
 
+@pytest.mark.parametrize("frames", [5, 8, 15, 24, 48])     # 0.8 s a dot, from a very slow camera to a fast one
+def test_thirteen_dots_are_enough_at_any_frame_rate(frames):
+    import random
+    from gesture_state import dot_readings
+
+    rng = random.Random(frames)
+
+    def eye(x, y):
+        g = ((x - 0.5) * 0.5 + rng.gauss(0, 0.004), (y - 0.5) * 0.25 + rng.gauss(0, 0.004))
+        return gaze_features(g, (rng.gauss(0, 0.01), 0.6), (g, g), 0.34 - 0.1 * y)
+
+    samples = []
+    for x, y in [(a, b) for a in (0.05, 0.5, 0.95) for b in (0.05, 0.5, 0.95)]:     # only nine seen clearly
+        parts = dot_readings([(eye(x, y), (0, 0.6), 0.0) for _ in range(frames)])
+        samples += [(f, (x, y)) for f, _head in parts]
+    cal = GazeCalibration()
+    assert cal.fit(samples)
+    assert cal.error([(eye(x, y), (x, y)) for x in (0.2, 0.7) for y in (0.3, 0.8)]) < 0.08
+
+
 def test_dwell_requires_looking_away_before_firing_again():
     d = DwellClick(hold_seconds=0.3, radius=0.03)
     t = 0.0
@@ -421,9 +441,20 @@ def test_dwell_requires_looking_away_before_firing_again():
     fired += [d.update((0.5, 0.5), t := t + DT) for _ in range(20)]   # still staring: no repeat
     assert fired.count(True) == 1
     t += DT
-    d.update((0.9, 0.9), t)               # look away…
+    for _ in range(8):
+        d.update((0.9, 0.9), t := t + DT)  # look away…
     fired += [d.update((0.5, 0.5), t := t + DT) for _ in range(12)]  # …and back: fires again
     assert fired.count(True) == 2
+
+
+@pytest.mark.parametrize("gap", [None, (0.5, 0.9)])        # a missed face; a blink dragging the gaze down
+def test_a_blink_or_a_missed_frame_is_not_looking_away(gap):
+    d = DwellClick(hold_seconds=0.3, radius=0.03)
+    t, fired = 0.0, 0
+    for i in range(300):
+        t += DT
+        fired += d.update(gap if i % 30 in (28, 29) else (0.5, 0.5), t)
+    assert fired == 1
 
 
 def test_dwell_resets_on_losing_the_gaze():

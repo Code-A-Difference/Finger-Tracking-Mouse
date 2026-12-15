@@ -204,6 +204,12 @@ PRESETS: dict[str, tuple[tuple[str, dict[str, int]], ...]] = {
     "pinch": (("Easier to click", {"pinch_threshold": 38, "pinch_release_gap": 14, "click_stability": 1}),
               ("Normal", {"pinch_threshold": 30, "pinch_release_gap": 14, "click_stability": 2}),
               ("Fewer accidental clicks", {"pinch_threshold": 24, "pinch_release_gap": 16, "click_stability": 3})),
+    "drag_hold": (("Short hold", {"pinch_hold_ms": 300}),
+                  ("Normal", {"pinch_hold_ms": 420}),
+                  ("Longer hold", {"pinch_hold_ms": 800})),
+    "wink_hold": (("Quick wink", {"head_wink_ms": 130}),
+                  ("Normal", {"head_wink_ms": 200}),
+                  ("Longer (fewer accidental clicks)", {"head_wink_ms": 350})),
     "scroll_speed": (("Slow", {"scroll_sensitivity": 20}),
                      ("Normal", {"scroll_sensitivity": 35}),
                      ("Fast", {"scroll_sensitivity": 60})),
@@ -273,7 +279,11 @@ def validate(data: dict[str, Any]) -> Settings:
 
 def migrate(data: dict[str, Any]) -> dict[str, Any]:
     """Carry settings from Finger Mouse 2.1 and earlier into the new names."""
-    if int(data.get("version", 1) or 1) >= SETTINGS_VERSION:
+    try:
+        version = int(data.get("version", 1) or 1)
+    except (TypeError, ValueError, OverflowError):
+        version = SETTINGS_VERSION          # damaged, not old: validate() sorts the rest out
+    if version >= SETTINGS_VERSION:
         return data
     out = dict(data)
     if "camera" in data and not isinstance(data["camera"], str):
@@ -345,7 +355,7 @@ def signs_path() -> Path:
 def load_signs_text() -> str:
     try:
         return signs_path().read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):           # missing, locked or damaged
         return ""
 
 
@@ -371,6 +381,10 @@ def load(path: Path | None = None) -> Settings:
         return Settings()
     except (OSError, ValueError) as exc:
         log.warning("Settings unreadable (%s); using defaults", exc)
+        try:                                # keep what was there: it may hold a calibration worth rescuing
+            os.replace(path, path.with_name(path.name + ".damaged"))
+        except OSError:
+            pass
         return Settings()
     return validate(migrate(raw))
 

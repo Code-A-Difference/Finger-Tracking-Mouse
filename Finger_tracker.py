@@ -34,8 +34,8 @@ from typing import Any, Optional
 
 try:
     import numpy as np
-    from PySide6.QtCore import QPoint, QRect, QRegularExpression, QSize, Qt, QTimer, QUrl
-    from PySide6.QtGui import (QAction, QColor, QCursor, QDesktopServices, QGuiApplication, QIcon, QImage,
+    from PySide6.QtCore import QLockFile, QPoint, QRect, QRegularExpression, QSize, Qt, QTimer, QUrl
+    from PySide6.QtGui import (QAction, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
                                QKeySequence, QPainter, QPen, QPixmap, QRegularExpressionValidator, QShortcut)
     from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                    QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -51,7 +51,7 @@ try:
     import updates
     from camera import CameraCapabilities, CameraInfo, list_cameras, probe_camera_indices, validate_stream_url
     from diagnostics import Heartbeat, Watchdog, setup_logging
-    from gesture_state import GazeCalibration, steady_reading
+    from gesture_state import GazeCalibration, dot_readings, steady_reading
     import sign_language
     from pointer_output import PointerOutput, create_backend
     from tracking_engine import TrackingEngine
@@ -96,6 +96,19 @@ def native_to_logical(x: int, y: int) -> QPoint:
         if native.contains(x, y):
             return QPoint(g.x() + round((x - g.x()) / dpr), g.y() + round((y - g.y()) / dpr))
     return QPoint(x, y)
+
+
+def escape_held() -> bool:
+    """Is Esc down right now, whichever app has the keyboard? Windows only: the
+    other systems don't say without extra permissions."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    return bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
+
+
+HOW_TO_STOP = ("Hold Esc for a second to stop, whatever app you are in." if sys.platform == "win32" else
+               "To stop: press Esc in the Finger Mouse window, or choose Stop from its tray or menu bar icon.")
 
 
 # ---------------------------------------------------------------------------
@@ -243,8 +256,14 @@ class CalibrationDialog(QDialog):
         self.main = main
         self.recentre = recentre
         self.setModal(True)
-        left, top, width, height = main.output.backend.desktop_rect(main.settings.screen)
-        self.setGeometry(left, top, width, height)
+        self._area = main.output.backend.desktop_rect(main.settings.screen)     # native pixels
+        screen = QGuiApplication.primaryScreen()
+        if sys.platform == "win32" and screen is not None:
+            # Qt lays out in scaled units: on a 150% laptop the native size is far bigger than the screen
+            self.setGeometry(screen.virtualGeometry() if main.settings.screen == "all" else screen.geometry())
+        else:
+            self.setGeometry(*self._area)
+        width, height = self.width(), self.height()
         self.setStyleSheet("background: #05070d;")
         thorough = thorough and not recentre
         if recentre:
@@ -270,6 +289,8 @@ class CalibrationDialog(QDialog):
         self._phase_start = 0.0
         self._started = False
         self._poses: list = []                   # where they sat while we sampled
+        self._dots: list[tuple] = []             # one reading per grid dot seen clearly
+        self._last_seq = -1
 
         self.hint = QLabel(self)
         self.hint.setStyleSheet("color: #aebbd0; font-size: 16px; background: transparent;")
@@ -326,11 +347,15 @@ class CalibrationDialog(QDialog):
     # -- reading the engine ------------------------------------------------
     def _reading(self) -> Optional[tuple]:
         engine = self.main.engine
-        if engine is None or engine.last_gaze_features is None:
+        if engine is None:
             return None
-        if engine.face_pose is not None:
-            self._poses.append(engine.face_pose)
-        return engine.last_gaze_features, engine.last_gaze_head, engine.last_gaze_blink
+        features, pose, seq = engine.last_gaze_features, engine.face_pose, engine.gaze_seq
+        if features is None or seq == self._last_seq:      # nobody in view, or the same frame again
+            return None
+        self._last_seq = seq
+        if pose is not None:
+            self._poses.append(pose)
+        return features, engine.last_gaze_head, engine.last_gaze_blink
 
     # -- flow --------------------------------------------------------------
     def _begin(self) -> None:
@@ -377,8 +402,10 @@ class CalibrationDialog(QDialog):
         self._tick.start()
 
     def _move_target(self, fx: float, fy: float) -> None:
-        self.target.move(int(fx * self.width()) - self.target.width() // 2,
-                         int(fy * self.height()) - self.target.height() // 2)
+        """Put the ring exactly where the pointer would go for this fraction of the screen."""
+        left, top, width, height = self._area
+        spot = native_to_logical(left + round(fx * (width - 1)), top + round(fy * (height - 1))) - self.geometry().topLeft()
+        self.target.move(spot.x() - self.target.width() // 2, spot.y() - self.target.height() // 2)
 
     @staticmethod
     def pursuit_point(t: float) -> tuple[float, float]:
@@ -441,8 +468,11 @@ class CalibrationDialog(QDialog):
             if kind == "check":
                 self.check_samples.append((features, target))
             else:
-                self.samples.append((features, target))
-                self.weights.append(self.FIX_WEIGHT)
+                self._dots.append((features, target))
+                parts = [reading] if self.recentre else dot_readings(self._readings)
+                for part, _head in parts:
+                    self.samples.append((part, target))
+                    self.weights.append(self.FIX_WEIGHT / len(parts))
         self._retried = 0
         self._index += 1
         if self._index >= len(points):
@@ -462,8 +492,7 @@ class CalibrationDialog(QDialog):
                 return
             self._save(cal)
             return
-        fixations = sum(1 for w in self.weights if w == self.FIX_WEIGHT)
-        if fixations < 9:
+        if len(self._dots) < 9:
             QMessageBox.warning(self, "Calibration incomplete",
                 "Finger Mouse couldn't see your eyes clearly for enough of the points. Make sure your face "
                 "is well lit and centred in the camera, then try again.")
@@ -485,7 +514,7 @@ class CalibrationDialog(QDialog):
                          self.weights + [self.FIX_WEIGHT] * len(self.check_samples)):
                 cal = refit
         else:
-            self.accuracy = cal.error([s for s, w in zip(self.samples, self.weights) if w == self.FIX_WEIGHT])
+            self.accuracy = cal.error(self._dots)
         self._save(cal)
 
     def _save(self, cal: GazeCalibration) -> None:
@@ -1105,6 +1134,7 @@ class SettingsPanel(QWidget):
         self._choice(g, "head_click", "Click with",
                      [("wink", "A wink (recommended)"), ("blink", "A long blink")],
                      "Wink: left eye left-clicks, right eye right-clicks.")
+        self._preset(g, "wink_hold", "How long to wink")
         self._choice(g, "head_mouth_action", "Open the mouth to",
                      [("drag", "Drag"), ("scroll", "Scroll"), ("click", "Click"), ("off", "Nothing")])
         self._choice(g, "head_smile_action", "A held smile",
@@ -1155,6 +1185,7 @@ class SettingsPanel(QWidget):
         self._check(g, "click_enabled", "Pinch to click", "Thumb and index finger together.")
         self._preset(g, "pinch", "Pinch sensitivity")
         self._check(g, "drag_enabled", "Pinch and hold to drag")
+        self._preset(g, "drag_hold", "How long to hold before dragging")
         g = Group(l, "Scrolling")
         self._check(g, "scroll_enabled", "Scroll with two fingers", "Index and middle up, then move up or down.")
         self._preset(g, "scroll_speed", "Scroll speed")
@@ -1429,10 +1460,12 @@ class SettingsPanel(QWidget):
     def _restore_defaults(self) -> None:
         answer = QMessageBox.question(self.main, "Restore defaults?",
                                       "Put every setting back to how it was when Finger Mouse was installed? "
-                                      "The caregiver lock and PIN are kept.")
+                                      "The caregiver lock and PIN, the eye calibration and the taught signs are kept.")
         if answer == QMessageBox.StandardButton.Yes:
             s = self.main.settings
-            self.main.replace_settings(Settings().copy(caregiver_lock=s.caregiver_lock, caregiver_pin=s.caregiver_pin))
+            self.main.replace_settings(Settings().copy(
+                caregiver_lock=s.caregiver_lock, caregiver_pin=s.caregiver_pin,
+                eye_calibration=s.eye_calibration, eye_reference=s.eye_reference))
             self.load(self.main.settings)
 
     def refresh_icons(self) -> None:
@@ -1566,6 +1599,8 @@ class MainWindow(QMainWindow):
         self.tick.timeout.connect(self._on_tick)
         self.tick.start()
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self.stop_tracking)
+        self._escape_since: Optional[float] = None
+        self._asked_again = 0.0
         self.refresh_cameras()
         # a few seconds after opening: is there a newer version? (updates.py)
         self._update_result: Optional[dict] = None
@@ -1775,7 +1810,7 @@ class MainWindow(QMainWindow):
         self.footnote = QLabel()
         self.footnote.setObjectName("footnote")
         self.footnote.setWordWrap(True)
-        self._footnote_text = "Esc stops Finger Mouse. Moving the real mouse pauses it for a moment."
+        self._footnote_text = HOW_TO_STOP + " Moving the real mouse pauses it for a moment."
         self.footnote.setText(self._footnote_text)
         layout.addWidget(self.footnote)
         return page
@@ -2043,7 +2078,7 @@ class MainWindow(QMainWindow):
             lines.append("Point with the index finger. Pinch to click, pinch and hold to drag, two fingers up to scroll.")
         camera = next((c.display_name for c in self.cameras if c.id == s.camera), None)
         lines.append("Camera: " + (camera or {"auto": "Automatic", "url": "phone or network stream"}.get(s.camera, s.camera)) + ".")
-        lines.append("Start and stop: the big button on Home. Esc always stops it.")
+        lines.append("Start and stop: the big button on Home. " + HOW_TO_STOP)
         if s.caregiver_lock:
             lines.append("Setup is locked: hold Caregiver at the bottom of the sidebar for 3 seconds"
                          + (" and type the PIN." if s.caregiver_pin else "."))
@@ -2198,7 +2233,7 @@ class MainWindow(QMainWindow):
                 b.setProperty("running", running)
                 b.style().unpolish(b)
                 b.style().polish(b)
-        self.start_button.setToolTip("Stop (Esc)" if running else "Start controlling the pointer")
+        self.start_button.setToolTip(HOW_TO_STOP if running else "Start controlling the pointer")
 
     def _build_tray(self) -> None:
         self.tray: Optional[QSystemTrayIcon] = None
@@ -2259,6 +2294,7 @@ class MainWindow(QMainWindow):
                 self.capabilities = None
         if self.output is not None:
             self.output.pause_on_physical_mouse = new.pause_on_physical_mouse
+            self._measure_screen()
 
     def open_settings(self, page: Optional[str] = None) -> None:
         """Show a settings page; by default the one for the way of steering in use."""
@@ -2266,14 +2302,26 @@ class MainWindow(QMainWindow):
         self.show_window()
         self.open_page(page or self.settings.tracking_mode)
 
+    def _without_the_pointer(self, dialog_of) -> Optional[QDialog]:
+        """Run a set-up screen while the gaze moves and clicks nothing: the old
+        calibration would drag their eyes off the dots, or press Cancel.
+        Returns the dialog if it was completed."""
+        engine = self.engine
+        engine.calibrating = True
+        try:
+            dialog = dialog_of()
+            return dialog if dialog.exec() == QDialog.DialogCode.Accepted else None
+        finally:
+            engine.calibrating = False
+
     def open_calibration(self, thorough: bool = False) -> None:
-        if not self._eye_ready() or PositionDialog(self).exec() != QDialog.DialogCode.Accepted:
+        if not self._eye_ready() or self._without_the_pointer(lambda: PositionDialog(self)) is None:
             return
         if not self._eye_ready():          # tracking may have stopped meanwhile
             return
         thorough = bool(thorough)
-        dialog = CalibrationDialog(self, thorough=thorough)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        dialog = self._without_the_pointer(lambda: CalibrationDialog(self, thorough=thorough))
+        if dialog is None:
             return
         if self.settings_panel is not None:
             self.settings_panel.load(self.settings)
@@ -2324,7 +2372,8 @@ class MainWindow(QMainWindow):
         if not GazeCalibration.from_json(self.settings.eye_calibration).is_calibrated:
             QMessageBox.information(self, "Calibrate first", "Re-centring adjusts a calibration, calibrate first.")
             return
-        if CalibrationDialog(self, recentre=True).exec() == QDialog.DialogCode.Accepted and self.settings_panel:
+        done = self._without_the_pointer(lambda: CalibrationDialog(self, recentre=True))
+        if done is not None and self.settings_panel:
             self.settings_panel.load(self.settings)
 
     def _eye_ready(self) -> bool:
@@ -2422,9 +2471,7 @@ class MainWindow(QMainWindow):
         self.output.start()
         self.engine = TrackingEngine(self.settings, self.output, self.cameras)
         self.engine.preview_width = self.preview.width()
-        screen = QGuiApplication.primaryScreen()
-        if screen is not None and screen.physicalSize().width() > 100:
-            self.engine.screen_mm = (screen.physicalSize().width(), screen.physicalSize().height())
+        self._measure_screen()
         engine, output = self.engine, self.output
         self.watchdog.watch(Heartbeat("camera", lambda: engine.grabber.read_started if engine.grabber else None,
                                       1.5, "camera read blocked"))
@@ -2445,6 +2492,27 @@ class MainWindow(QMainWindow):
         if sys.platform.startswith("linux") and os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland":
             self._set_status("starting", "Wayland desktops usually block apps from moving the pointer. If nothing "
                                          "moves, log in with an X11 session (e.g. “Ubuntu on Xorg”).")
+
+    def _measure_screen(self) -> None:
+        """How big the area the pointer covers is in real life, for the gaze correction."""
+        every = self.settings.screen == "all"
+        self.output.adds_up = not every      # between screens the system may hold the pointer short of where we put it
+        screen = QGuiApplication.primaryScreen()
+        if screen is None or screen.physicalSize().width() <= 100:
+            return
+        size, one, area = screen.physicalSize(), screen.geometry(), screen.virtualGeometry()
+        wide, high = (area.width() / one.width(), area.height() / one.height()) if every else (1, 1)
+        self.engine.screen_mm = (size.width() * wide, size.height() * high)
+
+    def _watch_escape(self, now: float) -> None:
+        if not escape_held():
+            self._escape_since = None
+        elif self._escape_since is None:
+            self._escape_since = now
+        elif now - self._escape_since >= 1.0:
+            self._escape_since = now + 3600       # once per press
+            log.info("Stopped by holding Esc")
+            self.stop_tracking()
 
     def stop_tracking(self) -> None:
         if self.engine is not None:
@@ -2499,9 +2567,17 @@ class MainWindow(QMainWindow):
             kind, message = self._output_events.get_nowait()
             self._on_output_event(kind, message)
 
+        if now - self._asked_again > 0.5:          # opened a second time: show this one instead (main())
+            self._asked_again = now
+            request = app_settings.config_dir() / SHOW_REQUEST
+            if request.exists():
+                request.unlink(missing_ok=True)
+                self.show_window()
+
         engine = self.engine
         if engine is None:
             return
+        self._watch_escape(now)
         while not engine.events.empty():
             kind, payload = engine.events.get_nowait()
             self._on_engine_event(kind, payload)
@@ -2796,6 +2872,23 @@ def self_test(out_path: Optional[str]) -> int:
     return 0 if ok else 1
 
 
+SHOW_REQUEST = "show-window"
+
+
+def only_copy(folder: Path) -> Optional[QLockFile]:
+    """A lock to hold while running, or None if Finger Mouse is already open (it is
+    asked to show itself). Two copies would fight over the pointer, and the older
+    one would save its old settings over the new ones."""
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(folder / "running.lock"))
+    lock.setStaleLockTime(0)           # only a copy that is really running counts, however long ago it started
+    if not lock.tryLock(200) and lock.error() == QLockFile.LockError.LockFailedError:
+        (folder / SHOW_REQUEST).touch()
+        return None
+    (folder / SHOW_REQUEST).unlink(missing_ok=True)
+    return lock
+
+
 def main() -> int:
     args = sys.argv[1:]
     if args and args[0] == "--probe-hand-model":      # the child process of hand_tracker.start_check()
@@ -2804,6 +2897,12 @@ def main() -> int:
     if args and args[0] == "--self-test":
         return self_test(args[1] if len(args) > 1 else None)
 
+    try:
+        lock = only_copy(app_settings.config_dir())
+        if lock is None:
+            return 0
+    except OSError:
+        pass                           # can't write there: opening matters more than the check
     log_dir = app_settings.config_dir() / "logs"
     try:
         setup_logging(log_dir, app_settings.load().verbose_logging)
