@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Simpler settings.** Rows of sliders are now a few plain choices (Speed, Steadiness, Pinch sensitivity, Click
+  timing, Typing speed). Numbers you had set yourself are kept and shown as "Your earlier setting".
+- **Set my position.** A live picture with an outline to fit your face into. It moves on by itself.
+- **Calibration starts by itself** after a countdown, and the short version is now the default. A longer one is
+  offered afterwards.
+- **Shifting in your seat is allowed for.** Eye gaze is corrected when you move sideways, up, down or lean, and
+  leaning no longer moves the head pointer. Calibrate once more to turn the eye correction on.
+- **Camera in the corner.** While tracking, a small camera window stays on top of other apps.
+
+## Unreleased
+
 ### A new window, built for caregivers
 - The window now works like the system's own Settings app, in light or dark
   to match the system: a sidebar with **Home**, **Set up** and a page for

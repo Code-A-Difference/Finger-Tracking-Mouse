@@ -28,6 +28,7 @@ from typing import Any, Callable, Optional
 import cv2
 import numpy as np
 
+import body_position
 import eye_pose
 import hand_pose
 import head_pose
@@ -65,6 +66,7 @@ class View:
     tracked: bool = False          # a hand (hand mode) or a face (eye mode) is in view
     camera_state: str = "opening"
     camera_detail: Any = None
+    position_hint: str = ""        # e.g. "Move back a little"; "" = sitting well
     diagnostics: dict[str, Any] = field(default_factory=dict)
 
 
@@ -112,6 +114,13 @@ class TrackingEngine(threading.Thread):
         self.last_gaze_features: Optional[tuple[float, ...]] = None
         self._blink_since: Optional[float] = None
         self._blink_fired = False
+
+        # where the person is (eye and head modes); read by the set-up screens
+        self.face_pose: Optional[body_position.FacePose] = None
+        self.reference_pose = body_position.from_text(s.eye_reference)
+        self.screen_mm = body_position.DEFAULT_SCREEN_MM            # set by the window
+        self._off_since: Optional[float] = None
+        self._position_hint = ""
 
         # head pointer
         self.head = HeadPointer(s.head_pointer_mode, s.head_speed, s.head_acceleration, s.head_dead_zone,
@@ -273,6 +282,8 @@ class TrackingEngine(threading.Thread):
             self.head.recentre()
         if new.eye_calibration != old.eye_calibration:
             self.gaze_calibration = GazeCalibration.from_json(new.eye_calibration)
+        if new.eye_reference != old.eye_reference:
+            self.reference_pose = body_position.from_text(new.eye_reference)
         self.output.pause_on_physical_mouse = new.pause_on_physical_mouse
         if not new.click_enabled and old.click_enabled:
             self._send(self.pinch.cancel())
@@ -369,6 +380,8 @@ class TrackingEngine(threading.Thread):
             self.stale_frames += 1
             result = None
 
+        self._update_position(result, w / h, now)
+
         if s.tracking_mode == "eye":
             landmarks, blendshapes = result if result is not None else (None, None)
             measure = eye_pose.measure(landmarks, blendshapes, w / h) if landmarks is not None else None
@@ -409,6 +422,26 @@ class TrackingEngine(threading.Thread):
             self.inference_errors = 0
         except Exception:
             log.exception("Tracker rebuild failed")
+
+    def _update_position(self, result: Any, aspect: float, now: float) -> None:
+        """Where the face is, and advice once it has been out of place for a second."""
+        s = self.settings
+        landmarks = result[0] if s.tracking_mode in ("eye", "head") and result is not None else None
+        pose = body_position.from_landmarks(landmarks, aspect, s.mirror) if landmarks is not None else None
+        if pose is None:
+            self.face_pose, self._off_since, self._position_hint = None, None, ""
+            return
+        self.face_pose = body_position.smooth(self.face_pose, pose)
+        # the head pointer copes well off-centre, so only speak up when they are a long way out
+        code, text = (body_position.check(self.face_pose, self.reference_pose) if s.tracking_mode == "eye"
+                      else body_position.check(self.face_pose, slack=0.3))
+        if code == "ok":
+            self._off_since, self._position_hint = None, ""
+            return
+        if self._off_since is None:
+            self._off_since = now
+        if now - self._off_since >= 1.0:
+            self._position_hint = text
 
     def _hand_absent(self, now: float) -> None:
         self._hand_frames = 0
@@ -510,6 +543,9 @@ class TrackingEngine(threading.Thread):
             self._update_eye_label(False, now, paused)
             return
 
+        # they've shifted or leaned since calibrating: allow for it
+        if self.reference_pose is not None and self.face_pose is not None:
+            screen_pt = body_position.correct_gaze(screen_pt, self.reference_pose, self.face_pose, self.screen_mm)
         fx, fy = self.gaze_filter(screen_pt[0], screen_pt[1], now)
         steady = (fx, fy)                      # dwell judges steadiness on the real gaze, not the snapped point
         if s.snap_enabled:
@@ -862,6 +898,7 @@ class TrackingEngine(threading.Thread):
             tracked=self._hand_frames > 0 or self._face_frames > 0,
             camera_state=self._camera_state,
             camera_detail=caps if caps is not None else self._camera_detail,
+            position_hint=self._position_hint,
             diagnostics={
                 "camera_fps": self._camera_fps(g),
                 "frames": g.frames if g else 0,

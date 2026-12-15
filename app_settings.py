@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from app_version import APP_NAME
+from body_position import from_text as pose_from_text
 from gesture_state import GazeCalibration
 
 SETTINGS_VERSION = 2
@@ -60,6 +61,8 @@ class Settings:
     show_halo: bool = True
     pause_on_physical_mouse: bool = True
 
+    show_mini_window: bool = True    # small camera window on top of other apps while tracking
+
     # ---- click & drag -------------------------------------------------
     click_enabled: bool = True
     pinch_threshold: int = 30        # thumb–index gap, % of hand size, that counts as a pinch
@@ -83,6 +86,8 @@ class Settings:
     eye_blink_ms: int = 250          # how long an eye must stay shut to count as a deliberate blink
     eye_calibration: str = ""        # GazeCalibration.to_json(); "" = not calibrated yet
     eye_calibration_detail: str = "thorough"   # "thorough": 25 points + a moving dot + a check (~70 s); "quick": 13 points
+
+    eye_reference: str = ""          # where they sat when calibrating (body_position.to_text); "" = unknown
 
     # ---- head pointer (tracking_mode "head") ---------------------------
     head_pointer_mode: str = "relative"   # "relative" (like a mouse) or "absolute" (nose points at the spot)
@@ -181,6 +186,47 @@ _CHOICES: dict[str, tuple[str, ...]] = {
 }
 
 
+# The window offers a few plain choices instead of a slider for every number.
+# Each choice sets one or more settings; the middle one is always the default.
+PRESETS: dict[str, tuple[tuple[str, dict[str, int]], ...]] = {
+    "head_speed": (("Slow", {"head_speed": 30, "head_acceleration": 35}),
+                   ("Normal", {"head_speed": 45, "head_acceleration": 50}),
+                   ("Fast", {"head_speed": 65, "head_acceleration": 65})),
+    "head_steadiness": (("Quick to respond", {"head_dead_zone": 10, "head_smoothing": 30}),
+                        ("Normal", {"head_dead_zone": 20, "head_smoothing": 50}),
+                        ("Extra steady (for tremor)", {"head_dead_zone": 35, "head_smoothing": 70})),
+    "hand_reach": (("Small arm movements", {"reach": 65}),
+                   ("Normal", {"reach": 80}),
+                   ("Larger, more precise movements", {"reach": 95})),
+    "hand_steadiness": (("Quick to respond", {"smoothing": 30}),
+                        ("Normal", {"smoothing": 50}),
+                        ("Extra steady (for tremor)", {"smoothing": 75})),
+    "pinch": (("Easier to click", {"pinch_threshold": 38, "pinch_release_gap": 14, "click_stability": 1}),
+              ("Normal", {"pinch_threshold": 30, "pinch_release_gap": 14, "click_stability": 2}),
+              ("Fewer accidental clicks", {"pinch_threshold": 24, "pinch_release_gap": 16, "click_stability": 3})),
+    "scroll_speed": (("Slow", {"scroll_sensitivity": 20}),
+                     ("Normal", {"scroll_sensitivity": 35}),
+                     ("Fast", {"scroll_sensitivity": 60})),
+    "eye_click_speed": (("Quick", {"eye_dwell_ms": 500, "eye_blink_ms": 200}),
+                        ("Normal", {"eye_dwell_ms": 700, "eye_blink_ms": 250}),
+                        ("Patient", {"eye_dwell_ms": 1100, "eye_blink_ms": 350})),
+    "eye_steadiness": (("Quick to respond", {"eye_smoothing": 50, "eye_dwell_radius": 3}),
+                       ("Normal", {"eye_smoothing": 65, "eye_dwell_radius": 4}),
+                       ("Extra steady", {"eye_smoothing": 80, "eye_dwell_radius": 6})),
+    "sign_speed": (("Careful (fewer mistakes)", {"sign_hold_ms": 900, "sign_confidence": 30}),
+                   ("Normal", {"sign_hold_ms": 600, "sign_confidence": 20}),
+                   ("Fast", {"sign_hold_ms": 400, "sign_confidence": 15})),
+}
+
+
+def preset_of(settings: "Settings", name: str) -> int | None:
+    """Which choice the settings match, or None for numbers set in an older version."""
+    for i, (_label, values) in enumerate(PRESETS[name]):
+        if all(getattr(settings, key) == value for key, value in values.items()):
+            return i
+    return None
+
+
 def validate(data: dict[str, Any]) -> Settings:
     """Build a Settings from untrusted data: clamp numbers, reject bad choices."""
     defaults = Settings()
@@ -213,6 +259,8 @@ def validate(data: dict[str, Any]) -> Settings:
     if not GazeCalibration.from_json(clean["eye_calibration"]).is_calibrated:
         clean["eye_calibration"] = ""
     clean["eye_calibration"] = clean["eye_calibration"][:8000]
+    if pose_from_text(clean["eye_reference"]) is None:
+        clean["eye_reference"] = ""
     pin = clean["caregiver_pin"]
     if pin and not (len(pin) <= 200 and pin.count("$") == 1 and len(pin.split("$")[1]) == 64):
         clean["caregiver_pin"] = ""

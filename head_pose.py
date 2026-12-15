@@ -36,7 +36,7 @@ SMILE_LEFT, SMILE_RIGHT = "mouthSmileLeft", "mouthSmileRight"
 @dataclass(frozen=True)
 class HeadMeasure:
     """One frame of the face, for the head pointer."""
-    nose: tuple[float, float]   # nose tip, in face widths from the frame's top-left corner
+    nose: tuple[float, float]   # nose tip, in face widths from the middle of the frame
     scale: float                # face width (eye centre to eye centre), in frame-height units
     wink_left: float            # 0 (open) .. 1 (closed), the eye on YOUR left
     wink_right: float           # the eye on your right
@@ -89,5 +89,7 @@ def measure(landmarks: Sequence[Any], blendshapes: dict[str, float], aspect: flo
         mouth = _clamp((abs(lo[1] - up[1]) / mw - 0.05) / 0.6)
     smile = _clamp((blendshapes.get(SMILE_LEFT, 0.0) + blendshapes.get(SMILE_RIGHT, 0.0)) / 2)
 
-    return HeadMeasure(nose=(nx / width, ny / width), scale=width, wink_left=wink_left,
+    # From the middle, not the corner: that way leaning closer or further from the
+    # camera doesn't change the number, so it doesn't move the pointer.
+    return HeadMeasure(nose=((nx - aspect / 2) / width, (ny - 0.5) / width), scale=width, wink_left=wink_left,
                        wink_right=wink_right, mouth_open=mouth, smile=smile)

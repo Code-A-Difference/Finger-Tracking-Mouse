@@ -126,13 +126,20 @@ def test_app_tracks_a_hand_from_a_network_stream(stream_url, tmp_path, monkeypat
             window.open_page(key)
             assert window.current_page() == key
             pump(app, 0.05)
-        slider = dialog.controls["smoothing"][0]
-        slider.setValue(80)
-        assert window.engine.settings.smoothing == 80 or pump(app, 1, lambda: window.engine.settings.smoothing == 80)
+        dict(dialog.presets)["hand_steadiness"].setCurrentIndex(2)      # "Extra steady"
+        assert window.engine.settings.smoothing == 75 or pump(app, 1, lambda: window.engine.settings.smoothing == 75)
         pump(app, 0.8)
         saved = app_settings.load(app_settings.settings_path())
-        assert saved.smoothing == 80 and saved.camera == "url"
+        assert saved.smoothing == 75 and saved.camera == "url"
         assert "via network stream" in dialog.camera_info.text()
+
+        # With another app in front (here: minimised) the camera floats in a corner.
+        window.showMinimized()
+        assert pump(app, 3, lambda: window.mini.isVisible()), "no corner window"
+        assert pump(app, 3, lambda: not window.mini.picture.pixmap().isNull()), "no picture in the corner"
+        window.change_settings(show_mini_window=False)
+        assert pump(app, 2, lambda: not window.mini.isVisible())
+        window.show_window()
 
         # The caregiver lock leaves only Home, and a hold (no PIN set) opens setup again.
         window.change_settings(caregiver_lock=True)
