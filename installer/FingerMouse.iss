@@ -92,3 +92,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}
 
 ; Settings live in %APPDATA%\Finger Mouse and are kept on uninstall, so a
 ; reinstall remembers them.
+
+[Registry]
+; "Start with the computer" is turned on inside the app; uninstalling takes it away again.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "{#MyAppName}"; Flags: dontcreatekey uninsdeletevalue

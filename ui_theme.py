@@ -8,13 +8,15 @@ never on their own.
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
-from typing import Optional
+from typing import Any, Optional
 
 from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QIcon, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QAbstractButton, QApplication, QCheckBox, QSizePolicy, QWidget
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QGridLayout,
+                               QPushButton, QSizePolicy, QWidget)
 
 # ---------------------------------------------------------------------------
 # Colours
@@ -60,6 +62,41 @@ DARK = {
 }
 
 
+# High contrast: pure ground and text, full-strength lines, and state colours at 7:1 or better.
+LIGHT_CONTRAST = {
+    **LIGHT, "ground": "#ffffff", "surface2": "#ffffff", "stroke": "#000000", "stroke2": "#000000",
+    "text": "#000000", "text2": "#000000", "accent": "#00388a", "accent_hover": "#002a66", "select": "#dbe9ff",
+    "focus": "#000000", "ok": "#0a5200", "ok_bg": "#ffffff", "warn": "#5c3600", "warn_bg": "#ffffff",
+    "bad": "#8c1007", "bad_bg": "#ffffff", "idle": "#000000", "idle_bg": "#ffffff",
+    "preview": "#000000", "preview_text": "#ffffff",
+}
+DARK_CONTRAST = {
+    **DARK, "ground": "#000000", "surface": "#000000", "surface2": "#000000", "stroke": "#ffffff",
+    "stroke2": "#ffffff", "text2": "#ffffff", "accent": "#8ee3ff", "accent_hover": "#c2f1ff", "select": "#003a52",
+    "ok": "#8dff7a", "ok_bg": "#000000", "warn": "#ffe600", "warn_bg": "#000000", "bad": "#ffb3ba",
+    "bad_bg": "#000000", "idle": "#ffffff", "idle_bg": "#000000", "preview": "#000000", "preview_text": "#ffffff",
+}
+
+# What the person chose under "Seeing and hearing"; set_look() changes it.
+TEXT_SCALE = {"normal": 1.0, "large": 1.2, "largest": 1.4}
+_scale = 1.0
+_contrast = False
+
+
+def set_look(text_size: str, high_contrast: bool) -> None:
+    global _scale, _contrast
+    _scale, _contrast = TEXT_SCALE.get(text_size, 1.0), high_contrast
+
+
+def high_contrast() -> bool:
+    return _contrast
+
+
+def px(size: float) -> int:
+    """A text size, or a space that has to hold text, at the chosen text size."""
+    return round(size * _scale)
+
+
 def is_dark() -> bool:
     try:
         return QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
@@ -68,6 +105,8 @@ def is_dark() -> bool:
 
 
 def colors() -> dict[str, str]:
+    if _contrast:
+        return DARK_CONTRAST if is_dark() else LIGHT_CONTRAST
     return DARK if is_dark() else LIGHT
 
 
@@ -98,8 +137,11 @@ def apply_app_font(app: QApplication) -> None:
         if name in families:
             font.setFamily(name)
             break
-    font.setPixelSize(15)
+    font.setPixelSize(px(15))
     app.setFont(font)
+    palette = app.palette()           # links take their colour from here, not from the stylesheet
+    palette.setColor(QPalette.ColorRole.Link, QColor(colors()["accent"]))
+    app.setPalette(palette)
 
 
 # ---------------------------------------------------------------------------
@@ -133,6 +175,8 @@ ICONS = {
     "monitor": '<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>',
     "info": '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
     "power": '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+    "chevron_up": '<path d="m18 15-6-6-6 6"/>',
+    "help": '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
     "chevron_down": '<path d="m6 9 6 6 6-6"/>',
 }
 
@@ -187,8 +231,8 @@ def _icon_file(name: str, color: str, size: int = 16) -> str:
 def stylesheet() -> str:
     c = colors()
     chevron = _icon_file("chevron_down", c["text2"])
-    return f"""
-        QWidget {{ color: {c['text']}; }}
+    sheet = f"""
+        QWidget {{ color: {c['text']}; font-size: 15px; }}
         QMainWindow, QDialog, QWidget#ground {{ background: {c['ground']}; }}
         QWidget#sidebar {{ background: {c['ground']}; }}
         QScrollArea#pageScroll, QScrollArea#pageScroll > QWidget > QWidget {{ background: {c['ground']}; border: none; }}
@@ -234,7 +278,7 @@ def stylesheet() -> str:
         QLabel#chip {{ border-radius: 11px; padding: 2px 10px; font-size: 13px; font-weight: 600; }}
 
         QPushButton {{ background: {c['surface']}; border: 1px solid {c['stroke2']}; border-radius: 6px;
-            padding: 8px 16px; min-height: 26px; font-size: 14px; }}
+            padding: 8px 16px; min-height: 28px; font-size: 14px; }}
         QPushButton:hover {{ background: {c['surface2']}; }}
         QPushButton:pressed {{ background: {c['select']}; }}
         QPushButton:disabled {{ color: {c['text2']}; background: {c['ground']}; border-color: {c['stroke']}; }}
@@ -243,6 +287,11 @@ def stylesheet() -> str:
         QPushButton#accent:hover {{ background: {c['accent_hover']}; }}
         QPushButton#accent:disabled, QPushButton#bigToggle:disabled {{ background: {c['ground']};
             color: {c['text2']}; border-color: {c['stroke']}; }}
+        QPushButton#choice {{ padding: 8px 12px; }}
+        QPushButton#choice:checked {{ background: {c['accent']}; color: {c['on_accent']};
+            border-color: {c['accent']}; font-weight: 600; }}
+        QPushButton#choice:checked:focus {{ border: 2px solid {c['focus']}; }}
+        QPushButton#more {{ text-align: left; padding: 10px 18px; font-size: 15px; font-weight: 600; }}
         QPushButton#bigToggle {{ font-size: 18px; font-weight: 600; min-height: 40px; min-width: 132px;
             padding: 8px 18px; border-radius: 8px; }}
         QPushButton#bigToggle[running="false"] {{ background: {c['accent']}; color: {c['on_accent']};
@@ -252,7 +301,7 @@ def stylesheet() -> str:
         QRadioButton:focus {{ border: 2px solid {c['focus']}; }}
 
         QComboBox, QLineEdit, QDoubleSpinBox {{ background: {c['surface2']}; border: 1px solid {c['stroke2']};
-            border-radius: 6px; padding: 7px 10px; min-height: 22px; font-size: 14px; }}
+            border-radius: 6px; padding: 7px 10px; min-height: 30px; font-size: 14px; }}
         QComboBox {{ min-width: 220px; }}
         QComboBox::drop-down {{ border: none; width: 30px; }}
         QComboBox::down-arrow {{ image: url("{chevron}"); width: 16px; height: 16px; }}
@@ -267,6 +316,9 @@ def stylesheet() -> str:
 
         QRadioButton {{ spacing: 12px; min-height: 30px; border: 2px solid transparent; border-radius: 6px;
             padding: 2px 4px; font-size: 15px; }}
+        QRadioButton::indicator {{ width: 18px; height: 18px; border: 2px solid {c['text2']}; border-radius: 11px;
+            background: {c['surface']}; }}
+        QRadioButton::indicator:checked {{ width: 10px; height: 10px; border: 6px solid {c['accent']}; }}
 
         QProgressBar {{ background: {c['stroke']}; border: none; border-radius: 3px; max-height: 6px; }}
         QProgressBar::chunk {{ background: {c['accent']}; border-radius: 3px; }}
@@ -285,6 +337,7 @@ def stylesheet() -> str:
         QMenu::item {{ padding: 6px 18px; border-radius: 4px; }}
         QMenu::item:selected {{ background: {c['select']}; }}
     """
+    return re.sub(r"font-size: (\d+)px", lambda m: f"font-size: {px(int(m[1]))}px", sheet)
 
 
 # ---------------------------------------------------------------------------
@@ -301,7 +354,7 @@ class ToggleSwitch(QCheckBox):
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
     def sizeHint(self) -> QSize:  # noqa: N802 (Qt name)
-        return QSize(96, 36)
+        return QSize(52 + px(44), 44)
 
     def hitButton(self, pos) -> bool:  # noqa: N802 (Qt name)
         return self.rect().contains(pos)
@@ -331,6 +384,105 @@ class ToggleSwitch(QCheckBox):
             p.setPen(QPen(QColor(c["focus"]), 2))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(track.adjusted(-4, -4, 4, 4), 15, 15)
+
+
+class Combo(QComboBox):
+    """A dropdown that leaves the scroll wheel to the page: scrolling past one
+    must never change the setting under the pointer. A long camera name is cut
+    short in the box (the open list shows it whole) instead of widening the page."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(18)
+
+    def showPopup(self) -> None:  # noqa: N802 (Qt name)
+        self.view().setMinimumWidth(self.view().sizeHintForColumn(0) + 24)
+        super().showPopup()
+
+    def wheelEvent(self, event: Any) -> None:  # noqa: N802 (Qt name)
+        event.ignore()
+
+
+class Choices(QWidget):
+    """Every option of a setting as its own button, side by side: one press
+    picks one, and nothing is hidden in a list that has to be opened first.
+    The chosen one has a tick as well as the colour. Arrow keys move between them."""
+
+    chosen = Signal(object)
+    GAP = 8
+
+    def __init__(self, label: str, options: list[tuple[Any, str]], parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("page")
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(self.GAP)
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        self.buttons: dict[Any, QPushButton] = {}
+        self.columns = 0
+        for value, text in options:
+            b = QPushButton(text)
+            b.setObjectName("choice")
+            b.setCheckable(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            b.setAccessibleName(f"{label}: {text}")
+            b.clicked.connect(lambda _on=False, v=value: self.pick(v))
+            self.group.addButton(b)
+            self.buttons[value] = b
+        self.setAccessibleName(label)
+        self._flow(len(options))
+
+    def value(self) -> Any:
+        return next((v for v, b in self.buttons.items() if b.isChecked()), None)
+
+    def set_value(self, value: Any) -> None:
+        """Show ``value`` as chosen (none, if it isn't one of the options) without announcing a change."""
+        self.group.setExclusive(False)
+        for v, b in self.buttons.items():
+            b.setChecked(v == value)
+        self.group.setExclusive(True)
+        self.refresh()
+
+    def pick(self, value: Any) -> None:
+        self.set_value(value)
+        self.chosen.emit(value)
+
+    def refresh(self) -> None:
+        for b in self.buttons.values():
+            b.setIcon(icon("check", colors()["on_accent"], 16) if b.isChecked() else QIcon())
+
+    def _widest(self) -> int:
+        # room for the tick and the bolder words, so picking one doesn't move the rest
+        return max(b.fontMetrics().horizontalAdvance(b.text()) for b in self.buttons.values()) + 58
+
+    def _width_for(self, columns: int) -> int:
+        return columns * self._widest() + (columns - 1) * self.GAP
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt name)
+        return QSize(self._width_for(len(self.buttons)), self.grid.sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt name)
+        return QSize(self._width_for(min(2, len(self.buttons))), self.grid.sizeHint().height())
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802 (Qt name)
+        super().resizeEvent(event)
+        n = len(self.buttons)
+        self._flow(n if self.width() >= self._width_for(n) else min(2, n))
+
+    def _flow(self, columns: int) -> None:
+        if columns == self.columns:
+            return
+        self.columns = columns
+        for b in self.buttons.values():
+            self.grid.removeWidget(b)
+        for i, b in enumerate(self.buttons.values()):
+            self.grid.addWidget(b, i // columns, i % columns)
+        for c in range(len(self.buttons)):
+            self.grid.setColumnStretch(c, 1 if c < columns else 0)
+        self.updateGeometry()
 
 
 class NavButton(QAbstractButton):
@@ -383,7 +535,7 @@ class NavButton(QAbstractButton):
         text_rect = r.adjusted(46, 0, -10, 0)
         if self.badge:
             small = QFont(font)
-            small.setPixelSize(12)
+            small.setPixelSize(px(12))
             small.setWeight(QFont.Weight.Normal)
             p.save()
             p.setFont(small)

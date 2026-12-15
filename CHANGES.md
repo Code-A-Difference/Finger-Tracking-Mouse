@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **One settings page.** Ten pages are now four: Home, Set up, Settings and Help. Settings only shows what matters
+  for the way of steering in use, and rarely needed options are behind "More options".
+- **One press per choice.** Dropdowns are now buttons, side by side, all at least 44 px tall.
+- **You're always in the corner.** The camera picture stays in a corner of the screen the whole time Finger Mouse is
+  running. Choose its size and corner, or drag it; it remembers.
+- **Easier to see and hear.** Three text sizes, high contrast, pointer ring size and colour, and optional sounds.
+- **Start with the computer** (off by default), so nobody has to press Start.
 - **Simpler settings.** Rows of sliders are now a few plain choices (Speed, Steadiness, Pinch sensitivity, Click
   timing, Typing speed). Numbers you had set yourself are kept and shown as "Your earlier setting".
 - **Set my position.** A live picture with an outline to fit your face into. It moves on by itself.
@@ -9,10 +16,11 @@
   offered afterwards.
 - **Shifting in your seat is allowed for.** Eye gaze is corrected when you move sideways, up, down or lean, and
   leaning no longer moves the head pointer. Calibrate once more to turn the eye correction on.
-- **Camera in the corner.** While tracking, a small camera window stays on top of other apps.
 
 ### Fixed
 
+- Scrolling a settings page no longer changes a dropdown that passes under the pointer.
+- Screen readers say the status itself, and when it changes.
 - Calibrating with 13 dots now works at any camera speed, and the dots are in
   the right places on Windows displays set to 125% or 150%.
 - Tracking carries on at once after the camera reconnects or is changed. It

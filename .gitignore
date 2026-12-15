@@ -13,3 +13,7 @@ models/*.part
 .impeccable/review/
 .impeccable/mocks/
 .impeccable/questions/
+
+# secrets
+.env
+.env.*

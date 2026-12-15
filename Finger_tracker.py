@@ -37,7 +37,8 @@ try:
     from PySide6.QtCore import QLockFile, QPoint, QRect, QRegularExpression, QSize, Qt, QTimer, QUrl
     from PySide6.QtGui import (QAction, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
                                QKeySequence, QPainter, QPen, QPixmap, QRegularExpressionValidator, QShortcut)
-    from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    from PySide6.QtGui import QAccessible, QAccessibleEvent
+    from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox,
                                    QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                    QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QRadioButton,
                                    QScrollArea, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout,
@@ -45,6 +46,8 @@ try:
 
     import app_settings
     import body_position
+    import sounds
+    import start_at_login
     from app_settings import Settings
     from app_version import APP_NAME, APP_VERSION, PUBLISHER, SOURCE_URL
     import ui_theme
@@ -74,6 +77,7 @@ GESTURE_COLORS = {
     "gazing": "#cbd5e1", "dwelling": "#fbbf24", "no_face": "#8290a6", "uncalibrated": "#f87171",
     "tracking": "#cbd5e1",
 }
+HALO_COLORS = {"yellow": "#ffd400", "blue": "#3aa0ff", "pink": "#ff4fb0"}      # "auto" uses GESTURE_COLORS
 
 
 def app_icon() -> QIcon:
@@ -107,6 +111,16 @@ def escape_held() -> bool:
     return bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
 
 
+def announce(widget: QWidget, text: str) -> None:
+    """Have a screen reader say ``text`` now, without moving the focus."""
+    try:
+        from PySide6.QtGui import QAccessibleAnnouncementEvent
+        event = QAccessibleAnnouncementEvent(widget, text)
+    except ImportError:                  # before Qt 6.8
+        event = QAccessibleEvent(widget, QAccessible.Event.Alert)
+    QAccessible.updateAccessibility(event)
+
+
 HOW_TO_STOP = ("Hold Esc for a second to stop, whatever app you are in." if sys.platform == "win32" else
                "To stop: press Esc in the Finger Mouse window, or choose Stop from its tray or menu bar icon.")
 
@@ -138,7 +152,8 @@ class HaloOverlay(QWidget):
 
     def set_diameter(self, diameter: int) -> None:
         self._diameter = diameter
-        self.setFixedSize(diameter + 8, diameter + 8)
+        self._line = max(2, diameter // 14)
+        self.setFixedSize(diameter + 2 * self._line + 6, diameter + 2 * self._line + 6)
         self.update()
 
     def set_color(self, color: QColor) -> None:
@@ -154,13 +169,15 @@ class HaloOverlay(QWidget):
     def paintEvent(self, _event: Any) -> None:  # noqa: N802 (Qt name)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        c = QColor(self.color)
-        c.setAlpha(235)
-        p.setPen(QPen(c, 2))
-        c.setAlpha(45)
-        p.setBrush(c)
         r = self._diameter // 2
         center = QPoint(self.width() // 2, self.height() // 2)
+        p.setPen(QPen(QColor(0, 0, 0, 150), self._line + 2))      # a dark edge, so it shows on white pages too
+        p.drawEllipse(center, r, r)
+        c = QColor(self.color)
+        c.setAlpha(235)
+        p.setPen(QPen(c, self._line))
+        c.setAlpha(45)
+        p.setBrush(c)
         p.drawEllipse(center, r, r)
         c.setAlpha(220)
         p.setPen(Qt.PenStyle.NoPen)
@@ -293,10 +310,10 @@ class CalibrationDialog(QDialog):
         self._last_seq = -1
 
         self.hint = QLabel(self)
-        self.hint.setStyleSheet("color: #aebbd0; font-size: 16px; background: transparent;")
+        self.hint.setStyleSheet("color: #aebbd0; font-size: %dpx; background: transparent;" % ui_theme.px(18))
         self.hint.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self.hint.setWordWrap(True)
-        self.hint.setGeometry(width // 8, height // 2 + 80, width * 3 // 4, 90)
+        self.hint.setGeometry(width // 8, height // 2 + 80, width * 3 // 4, ui_theme.px(90))
 
         self.target = CalibrationTarget(self)
         self.target.hide()
@@ -613,54 +630,100 @@ class PositionDialog(QDialog):
 
 
 class MiniWindow(QWidget):
-    """The camera in a corner of the screen, on top of other apps, while the
-    person works in them. It never takes keyboard focus, so typing and clicks
-    stay with the app underneath. There is deliberately no Stop button: one
-    stray click would strand the person using it."""
+    """The person, in a corner of the screen, for as long as tracking runs. It
+    never takes keyboard focus, so typing and clicks stay with the app
+    underneath. There is deliberately no Stop button: one stray click would
+    strand the person using it. Drag it and it settles into the nearest corner."""
 
-    def __init__(self, open_main) -> None:
+    WIDTHS = {"small": 200, "normal": 288, "large": 420}
+    MARGIN = 16
+
+    def __init__(self, open_main, moved=lambda corner, screen: None) -> None:
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setObjectName("mini")
-        self.setStyleSheet("QWidget#mini { background: #1f1f1f; border: 1px solid #555; }"
-                           "QLabel { color: #ffffff; font-size: 14px; background: transparent; }"
-                           "QPushButton { color: #ffffff; background: #3a3a3a; border: 1px solid #666;"
-                           " border-radius: 6px; min-height: 44px; font-size: 14px; }")
+        self.setWindowTitle("Finger Mouse camera")
+        self.moved = moved
+        self.corner, self.screen_name = "bottom_right", ""
+        self._shape = 0.75                # picture height over width, from the camera's own frames
+        self._tone = "idle"
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
         self.picture = QLabel("Starting the camera…")
         self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.picture.setFixedSize(288, 180)
-        self.picture.setToolTip("Drag to move")
+        self.picture.setWordWrap(True)
+        self.picture.setToolTip("Drag to another corner")
+        self.picture.setAccessibleName("Camera picture")
         layout.addWidget(self.picture)
         self.status = QLabel()
+        self.status.setObjectName("miniStatus")
         self.status.setWordWrap(True)
-        self.status.setFixedSize(288, 40)
         layout.addWidget(self.status)
-        button = QPushButton("Open Finger Mouse")
-        button.clicked.connect(open_main)
-        layout.addWidget(button)
-        self.adjustSize()
+        self.button = QPushButton("Open Finger Mouse")
+        self.button.clicked.connect(open_main)
+        layout.addWidget(self.button)
         self._grab: Optional[QPoint] = None
-        self._placed = False
+        self.configure("normal", "bottom_right", "")
+
+    def configure(self, size: str, corner: str, screen_name: str) -> None:
+        self.corner, self.screen_name = corner, screen_name
+        self._width = self.WIDTHS[size]
+        self._style()
+        self._fit()
+
+    def _style(self) -> None:
+        c = {k: v for k, v in (ui_theme.DARK_CONTRAST if ui_theme.high_contrast() else ui_theme.DARK).items()}
+        self.setStyleSheet(
+            f"QWidget#mini {{ background: {c['ground']}; border: 2px solid {c[self._tone]}; }}"
+            f"QLabel {{ color: {c['text']}; font-size: {ui_theme.px(14)}px; background: transparent; }}"
+            f"QLabel#miniStatus {{ color: {c[self._tone]}; font-weight: 600; }}"
+            f"QPushButton {{ color: {c['text']}; background: {c['surface2']}; border: 1px solid {c['stroke2']};"
+            f" border-radius: 6px; min-height: 44px; font-size: {ui_theme.px(14)}px; }}")
+
+    def _fit(self) -> None:
+        self.picture.setFixedSize(self._width, round(self._width * self._shape))
+        # room for two lines, so the window doesn't change size as the words change
+        self.status.setFixedSize(self._width, ui_theme.px(14) * 3)
+        self.adjustSize()
+        self.place_in_corner()
 
     def place_in_corner(self) -> None:
-        """Bottom right of the main screen, once; after that, wherever it was dragged."""
-        if self._placed:
+        screens = QGuiApplication.screens()
+        screen = next((s for s in screens if s.name() == self.screen_name), QGuiApplication.primaryScreen())
+        if screen is None or self._grab is not None:
             return
-        screen = QGuiApplication.primaryScreen()
-        if screen is not None:
-            area = screen.availableGeometry()
-            self.move(area.right() - self.width() - 16, area.bottom() - self.height() - 16)
-            self._placed = True
+        area = screen.availableGeometry()
+        down, _, across = self.corner.partition("_")
+        self.move(area.right() - self.width() - self.MARGIN if across == "right" else area.left() + self.MARGIN,
+                  area.bottom() - self.height() - self.MARGIN if down == "bottom" else area.top() + self.MARGIN)
+
+    def show_status(self, text: str, tone: str) -> None:
+        if self.status.text() != text:
+            self.status.setText(text)
+        if tone != self._tone:
+            self._tone = tone
+            self._style()
+
+    def show_button(self, on: bool) -> None:
+        """No need for "Open Finger Mouse" while it's already in front."""
+        if self.button.isVisibleTo(self) != on:
+            self.button.setVisible(on)
+            self._fit()
 
     def show_frame(self, pixmap: QPixmap) -> None:
-        self.picture.setPixmap(pixmap.scaled(self.picture.size(), Qt.AspectRatioMode.KeepAspectRatio,
-                                             Qt.TransformationMode.SmoothTransformation))
+        shape = pixmap.height() / max(1, pixmap.width())
+        if abs(shape - self._shape) > 0.01:
+            self._shape = shape
+            self._fit()
+        dpr = self.devicePixelRatioF()
+        shown = pixmap.scaled(self.picture.size() * dpr, Qt.AspectRatioMode.KeepAspectRatio,
+                              Qt.TransformationMode.SmoothTransformation)
+        shown.setDevicePixelRatio(dpr)
+        self.picture.setPixmap(shown)
 
     def mousePressEvent(self, event: Any) -> None:  # noqa: N802 (Qt name)
         self._grab = event.globalPosition().toPoint() - self.pos()
@@ -670,7 +733,17 @@ class MiniWindow(QWidget):
             self.move(event.globalPosition().toPoint() - self._grab)
 
     def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 (Qt name)
+        if self._grab is None:
+            return
         self._grab = None
+        middle = self.geometry().center()
+        screen = QGuiApplication.screenAt(middle) or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry().center()
+        corner = (f"{'bottom' if middle.y() > area.y() else 'top'}_{'right' if middle.x() > area.x() else 'left'}")
+        name = "" if screen is QGuiApplication.primaryScreen() else screen.name()
+        self.corner, self.screen_name = corner, name
+        self.place_in_corner()
+        self.moved(corner, name)
 
 
 class TeachSignsDialog(QDialog):
@@ -708,7 +781,7 @@ class TeachSignsDialog(QDialog):
 
         outer = QHBoxLayout(self)
         self.list = QListWidget()
-        self.list.setFixedWidth(190)
+        self.list.setFixedWidth(ui_theme.px(190))
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.itemSelectionChanged.connect(self._show_selected)
         outer.addWidget(self.list)
@@ -732,7 +805,7 @@ class TeachSignsDialog(QDialog):
         self.bar.setRange(0, 100)
         self.bar.setTextVisible(False)
         right.addWidget(self.bar)
-        self.seeing = QLabel("I see:, ")
+        self.seeing = QLabel("I see:")
         self.seeing.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.seeing.setObjectName("okText")
         right.addWidget(self.seeing)
@@ -899,21 +972,56 @@ class TeachSignsDialog(QDialog):
 # Settings pages
 # ---------------------------------------------------------------------------
 
+class SettingRow(QWidget):
+    """Words on the left and the control on the right, or the control underneath
+    when the window is too narrow (or the text too large) for both."""
+
+    def __init__(self, stack: bool) -> None:
+        super().__init__()
+        self.setObjectName("page")
+        self.stack = stack
+        self.side: Optional[QHBoxLayout] = None
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt name)
+        hint = super().minimumSizeHint()
+        if self.side is None or self.stack:
+            return hint
+        return QSize(self.side.minimumSize().width() + 36, hint.height())
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802 (Qt name)
+        super().resizeEvent(event)
+        if self.side is None or self.stack:
+            return
+        fits = self.width() >= self.side.sizeHint().width() + ui_theme.px(210) + 54
+        want = QHBoxLayout.Direction.LeftToRight if fits else QHBoxLayout.Direction.TopToBottom
+        if self.layout().direction() != want:
+            self.layout().setDirection(want)
+            self.layout().setSpacing(18 if fits else 10)
+            self.side.setAlignment(Qt.AlignmentFlag(0) if fits else Qt.AlignmentFlag.AlignLeft)
+            self.updateGeometry()
+
+
 class Group:
     """A titled block of settings rows on one card, the system Settings way."""
 
     def __init__(self, page_layout: QVBoxLayout, title: str = "") -> None:
+        # title and card live in one widget, so a whole group can be shown or hidden
+        self.box = QWidget()
+        self.box.setObjectName("page")
+        outer = QVBoxLayout(self.box)
+        outer.setContentsMargins(0, 10 if title else 0, 0, 0)
+        outer.setSpacing(8)
         if title:
             label = QLabel(title)
             label.setObjectName("groupTitle")
-            page_layout.addSpacing(10)
-            page_layout.addWidget(label)
+            outer.addWidget(label)
         self.frame = QFrame()
         self.frame.setObjectName("group")
         self.layout = QVBoxLayout(self.frame)
         self.layout.setContentsMargins(0, 0, 0, 0)
         self.layout.setSpacing(0)
-        page_layout.addWidget(self.frame)
+        outer.addWidget(self.frame)
+        page_layout.addWidget(self.box)
         self.rows = 0
 
     def add(self, widget: QWidget) -> QWidget:
@@ -928,9 +1036,8 @@ class Group:
         return widget
 
     def row(self, title: str, hint: str = "", *controls: QWidget, stack: bool = False) -> QWidget:
-        """Title and hint on the left, controls on the right (or underneath with ``stack``)."""
-        row = QWidget()
-        row.setObjectName("page")
+        """Title and hint on the left, controls on the right (always underneath with ``stack``)."""
+        row = SettingRow(stack)
         outer = QVBoxLayout(row) if stack else QHBoxLayout(row)
         outer.setContentsMargins(18, 12, 18, 12)
         outer.setSpacing(10 if stack else 18)
@@ -956,11 +1063,12 @@ class Group:
                 box.setAlignment(Qt.AlignmentFlag.AlignLeft)
             for c in controls:
                 box.addWidget(c)
+                if hint:                 # a screen reader says the explanation too
+                    c.setAccessibleDescription(hint)
             if stack:
                 box.addStretch(1)
             outer.addLayout(box)
-        if controls and not title:
-            label.hide()
+            row.side = box
         row.title_label = label          # type: ignore[attr-defined]
         row.hint_label = h               # type: ignore[attr-defined]
         return self.add(row)
@@ -970,13 +1078,13 @@ MODE_NAMES = {"head": "Head pointer", "sign": "Sign language typing", "hand": "H
 
 
 class SettingsPanel(QWidget):
-    """Every setting, as pages for the main window's sidebar. Changes apply to
-    tracking at once and are saved. The panel itself is never shown; the main
-    window places each of its ``pages`` in its own page stack."""
+    """Every setting, on one page that only shows what matters for the way of
+    steering in use, with the rarely needed ones behind "More options"; and the
+    Help page for whoever is helping. Changes apply to tracking at once and are
+    saved. The panel itself is never shown; the main window places its
+    ``pages`` in its own page stack."""
 
-    PAGES = (("head", "head", "Head pointer"), ("sign", "sign", "Sign language"), ("hand", "hand", "Hand gestures"),
-             ("eye", "eye", "Eye gaze"), ("pointer", "pointer", "Pointer"), ("camera", "camera", "Camera"),
-             ("caregiver", "caregiver", "Caregiver"), ("advanced", "advanced", "Advanced"))
+    PAGES = (("settings", "advanced", "Settings"), ("help", "help", "Help"))
 
     def __init__(self, main: "MainWindow") -> None:
         super().__init__(main)
@@ -985,12 +1093,10 @@ class SettingsPanel(QWidget):
         self._loading = True
         self.controls: dict[str, Any] = {}
         self.twins: list[tuple[str, Any]] = []
-        self.presets: list[tuple[str, QComboBox]] = []
-        self.mode_rows: dict[str, tuple[QLabel, QPushButton]] = {}
+        self.presets: list[tuple[str, ui_theme.Choices]] = []
+        self.mode_groups: list[tuple[str, QWidget]] = []       # (way of steering, the group only it needs)
         self.pages: dict[str, QScrollArea] = {}
-        builders = {"head": self._head_page, "sign": self._sign_page, "hand": self._hand_page, "eye": self._eye_page,
-                    "pointer": self._pointer_page, "camera": self._camera_page, "caregiver": self._caregiver_page,
-                    "advanced": self._advanced_page}
+        builders = {"settings": self._settings_page, "help": self._help_page}
         for key, _icon, _name in self.PAGES:
             scroll = QScrollArea()
             scroll.setObjectName("pageScroll")
@@ -1021,34 +1127,16 @@ class SettingsPanel(QWidget):
             text = QLabel(intro)
             text.setObjectName("pageIntro")
             text.setWordWrap(True)
-            text.setTextFormat(Qt.TextFormat.RichText)
             layout.addWidget(text)
         layout.addSpacing(6)
         outer.addWidget(column, 1)
         outer.addStretch(0)
-        page.column_layout = layout        # type: ignore[attr-defined]
         return page, layout
 
-    def _done(self, page: QWidget, layout: QVBoxLayout) -> QWidget:
-        layout.addStretch(1)
-        return page
-
-    def _mode_row(self, l: QVBoxLayout, mode: str) -> None:
-        """The top of a mode's page: is it the way of steering in use? If not, one button switches to it."""
-        g = Group(l)
-        label = QLabel()
-        label.setObjectName("rowTitle")
-        use = QPushButton(f"Use {MODE_NAMES[mode].lower()}")
-        use.setObjectName("accent")
-        use.clicked.connect(lambda: self.main.change_settings(tracking_mode=mode))
-        row = QWidget()
-        row.setObjectName("page")
-        h = QHBoxLayout(row)
-        h.setContentsMargins(18, 12, 18, 12)
-        h.addWidget(label, 1)
-        h.addWidget(use)
-        g.add(row)
-        self.mode_rows[mode] = (label, use)
+    def _mode_group(self, l: QVBoxLayout, mode: str, title: str) -> Group:
+        g = Group(l, title)
+        self.mode_groups.append((mode, g.box))
+        return g
 
     def _check(self, g: Group, key: str, label: str, hint: str = "") -> QCheckBox:
         box = ui_theme.ToggleSwitch()
@@ -1059,48 +1147,38 @@ class SettingsPanel(QWidget):
         return box
 
     def _choice(self, g: Group, key: str, label: str, options: list[tuple[str, str]],
-                hint: str = "") -> QComboBox:
-        combo = QComboBox()
-        for value, text in options:
-            combo.addItem(text, value)
-        combo.setAccessibleName(label)
-        combo.setCursor(Qt.CursorShape.PointingHandCursor)
-        combo.currentIndexChanged.connect(lambda _i: self._set(key, combo.currentData()))
-        g.row(label, hint, combo)
-        self._register(key, combo)
-        return combo
+                hint: str = "") -> ui_theme.Choices:
+        choices = ui_theme.Choices(label, options)
+        choices.chosen.connect(lambda value: self._set(key, value))
+        g.row(label, hint, choices)
+        self._register(key, choices)
+        return choices
 
     def _preset(self, g: Group, name: str, label: str, hint: str = "") -> None:
         """A few plain choices that each set the numbers behind them (app_settings.PRESETS)."""
-        combo = QComboBox()
-        for i, (text, _values) in enumerate(app_settings.PRESETS[name]):
-            combo.addItem(text, i)
-        combo.setAccessibleName(label)
-        combo.setCursor(Qt.CursorShape.PointingHandCursor)
-        combo.currentIndexChanged.connect(lambda _i: self._preset_chosen(name, combo))
-        g.row(label, hint, combo)
-        self.presets.append((name, combo))
+        choices = ui_theme.Choices(label, [(i, text) for i, (text, _v) in enumerate(app_settings.PRESETS[name])])
+        choices.chosen.connect(lambda i: self._preset_chosen(name, i))
+        row = g.row(label, hint or " ", choices)
+        row.plain_hint = hint            # type: ignore[attr-defined]
+        choices.row = row                # type: ignore[attr-defined]
+        self.presets.append((name, choices))
 
-    def _preset_chosen(self, name: str, combo: QComboBox) -> None:
-        i = combo.currentData()
-        if self._loading or i is None or i < 0:
+    def _preset_chosen(self, name: str, i: int) -> None:
+        if self._loading:
             return
         self.main.change_settings(**app_settings.PRESETS[name][i][1])
-        self._show_preset(name, combo)
+        self._show_preset(name)
 
-    def _show_preset(self, name: str, combo: QComboBox) -> None:
-        was, self._loading = self._loading, True
+    def _show_preset(self, name: str) -> None:
         i = app_settings.preset_of(self.main.settings, name)
-        other = combo.findData(-1)
-        if i is None:                  # numbers chosen in an older version: keep them, and say so
-            if other < 0:
-                combo.addItem("Your earlier setting", -1)
-            combo.setCurrentIndex(combo.findData(-1))
-        else:
-            if other >= 0:
-                combo.removeItem(other)
-            combo.setCurrentIndex(combo.findData(i))
-        self._loading = was
+        for n, choices in self.presets:
+            if n == name:
+                choices.set_value(i)
+                # numbers chosen in an older version: keep them, and say so
+                hint = choices.row.plain_hint if i is not None else \
+                    "Using a setting from an earlier version. Pick one to change it."
+                choices.row.hint_label.setText(hint)
+                choices.row.hint_label.setVisible(bool(hint))
 
     @staticmethod
     def _button(text: str, slot, icon_name: str = "", accent: bool = False) -> QPushButton:
@@ -1114,50 +1192,100 @@ class SettingsPanel(QWidget):
         b.clicked.connect(slot)
         return b
 
-    # -- pages ------------------------------------------------------------------
-    def _head_page(self) -> QWidget:
-        page, l = self._page("Head pointer", "The nose steers, so talking or smiling doesn't move the pointer. "
-                                             "Winks click.")
-        self._mode_row(l, "head")
-        g = Group(l, "Position")
-        g.row("Get into position", "See yourself and fit your face in an outline.",
-              self._button("Set my position…", self.main.set_position, "eye", accent=True))
-        g.row("Pointer off to one side?", "Puts it back in the middle.",
-              self._button("Re-centre now", self.main.recentre_head, "refresh"))
-        g = Group(l, "Moving")
-        self._choice(g, "head_pointer_mode", "How the head moves the pointer",
-                     [("relative", "Like a mouse (recommended)"), ("absolute", "Point at the spot")])
+    # -- the Settings page --------------------------------------------------------
+    def _settings_page(self) -> QWidget:
+        page, l = self._page("Settings", "Changes work straight away and save by themselves.")
+        g = Group(l)
+        self.mode_label = g.row("", "", self._button("Change", lambda: self.main.open_page("setup"))).title_label
+        self._head_basics(l)
+        self._sign_basics(l)
+        self._hand_basics(l)
+        self._eye_basics(l)
+
+        g = Group(l, "Camera in the corner")
+        self._check(g, "show_mini_window", "Show the camera in the corner",
+                    "The person sees themselves the whole time Finger Mouse is running.")
+        self._choice(g, "mini_size", "Size", [("small", "Small"), ("normal", "Normal"), ("large", "Large")])
+        self._choice(g, "mini_corner", "Which corner",
+                     [("top_left", "Top left"), ("top_right", "Top right"),
+                      ("bottom_left", "Bottom left"), ("bottom_right", "Bottom right")],
+                     "Or drag the picture to a corner.")
+
+        g = Group(l, "Seeing and hearing")
+        self._choice(g, "text_size", "Text size", [("normal", "Normal"), ("large", "Large"), ("largest", "Largest")])
+        self._check(g, "high_contrast", "High contrast", "Stronger colours and lines.")
+        self._preset(g, "halo_size", "Pointer ring size", "The ring that follows the pointer.")
+        self._check(g, "sounds", "Sounds", "A soft sound on a click, and when the camera loses or finds the person.")
+
+        self.more_button = QPushButton()
+        self.more_button.setObjectName("more")
+        self.more_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more_button.clicked.connect(lambda: self.show_more(not self.more.isVisibleTo(page)))
+        l.addSpacing(14)
+        l.addWidget(self.more_button)
+        self.more = QWidget()
+        self.more.setObjectName("page")
+        more = QVBoxLayout(self.more)
+        more.setContentsMargins(0, 0, 0, 0)
+        more.setSpacing(8)
+        l.addWidget(self.more)
+        self._head_more(more)
+        self._sign_more(more)
+        self._hand_more(more)
+        self._eye_more(more)
+        self._pointer_more(more)
+        self._camera_more(more)
+        self._computer_more(more)
+        l.addStretch(1)
+        self.show_more(False)
+        return page
+
+    def show_more(self, on: bool) -> None:
+        self.more.setVisible(on)
+        self.more_button.setText("  Fewer options" if on else "  More options")
+        self.more_button.icon_name = "chevron_up" if on else "chevron_down"     # type: ignore[attr-defined]
+        self.more_button.setIcon(ui_theme.icon(self.more_button.icon_name, ui_theme.colors()["text"], 16))
+        self.more_button.setAccessibleDescription("Rarely needed settings are " + ("showing below" if on else "hidden"))
+
+    def _head_basics(self, l: QVBoxLayout) -> None:
+        g = self._mode_group(l, "head", "Head pointer")
+        g.row("Position", "Fit the face in an outline. Re-centre if the pointer sits off to one side.",
+              self._button("Set my position…", self.main.set_position, "eye", accent=True),
+              self._button("Re-centre", self.main.recentre_head, "refresh"))
         self._preset(g, "head_speed", "Speed")
-        self._preset(g, "head_steadiness", "Steadiness")
-        self._snap_row(g)
-        g = Group(l, "Clicking")
-        self._choice(g, "head_click", "Click with",
-                     [("wink", "A wink (recommended)"), ("blink", "A long blink")],
+        self._preset(g, "head_steadiness", "Steadiness", "Extra steady helps with tremor.")
+        self._choice(g, "head_click", "Click with", [("wink", "A wink"), ("blink", "A long blink")],
                      "Wink: left eye left-clicks, right eye right-clicks.")
-        self._preset(g, "wink_hold", "How long to wink")
+
+    def _head_more(self, l: QVBoxLayout) -> None:
+        g = self._mode_group(l, "head", "More for the head pointer")
         self._choice(g, "head_mouth_action", "Open the mouth to",
                      [("drag", "Drag"), ("scroll", "Scroll"), ("click", "Click"), ("off", "Nothing")])
         self._choice(g, "head_smile_action", "A held smile",
-                     [("off", "Nothing"), ("pause", "Pause / resume"), ("double_click", "Double-click"),
+                     [("off", "Nothing"), ("pause", "Pause"), ("double_click", "Double-click"),
                       ("right_click", "Right-click")])
-        return self._done(page, l)
+        self._preset(g, "wink_hold", "How long to wink", "Long means fewer accidental clicks.")
+        self._choice(g, "head_pointer_mode", "How the head moves the pointer",
+                     [("relative", "Like a mouse"), ("absolute", "Point at the spot")],
+                     "Like a mouse suits most people.")
+        self._snap_row(g)
+        self._check(g, "head_swap_winks", "Swap left and right winks",
+                    "Only if winks come out the wrong way round.")
 
     def _snap_row(self, g: Group) -> None:
         self._check(g, "snap_enabled", "Lock the pointer when still",
                     "It only lets go on a clear move, which makes small buttons easier to hit.")
 
-    def _sign_page(self) -> QWidget:
-        page, l = self._page("Sign language typing", "Types fingerspelling (the ASL alphabet) into whatever app "
-                                                     "has the keyboard. It learns this person's own signs.")
-        self._mode_row(l, "sign")
-        g = Group(l, "Signs")
+    def _sign_basics(self, l: QVBoxLayout) -> None:
+        g = self._mode_group(l, "sign", "Sign language typing")
         self.teach_button = self._button("Teach signs…", self.main.open_teach_signs, "hand", accent=True)
-        self.sign_status = g.row("No signs taught yet", "About two seconds per sign, about a minute for all. "
-                                 "Needs sign language typing running.", self.teach_button).title_label
-        g = Group(l, "Typing")
-        self._preset(g, "sign_speed", "Typing speed", "Choose Careful if similar letters get mixed up.")
+        row = g.row("No signs taught yet", "About a minute for all of them.", self.teach_button)
+        self.sign_status, self.sign_hint = row.title_label, row.hint_label
+        self._preset(g, "sign_speed", "Typing speed", "Careful helps if similar letters get mixed up.")
+
+    def _sign_more(self, l: QVBoxLayout) -> None:
+        g = self._mode_group(l, "sign", "More for sign language typing")
         self._check(g, "sign_capitals", "Type capital letters")
-        return self._done(page, l)
 
     def update_sign_status(self) -> None:
         book = sign_language.SignBook.from_json(app_settings.load_signs_text())
@@ -1172,68 +1300,63 @@ class SettingsPanel(QWidget):
         self.sign_status.setText(text if n else "No signs taught yet")
         ready = self.main.is_tracking() and self.main.settings.tracking_mode == "sign"
         self.teach_button.setEnabled(ready)
-        self.teach_button.setToolTip("" if ready else "Switch to sign language typing and press Start first.")
+        self.sign_hint.setText("About a minute for all of them." if ready else "Press Start on Home first.")
 
-    def _hand_page(self) -> QWidget:
-        page, l = self._page("Hand gestures", "Point with the index finger to move. Pinch to click, pinch and "
-                                              "hold to drag, two fingers up to scroll.")
-        self._mode_row(l, "hand")
-        g = Group(l, "Moving")
-        self._preset(g, "hand_reach", "Arm movement")
-        self._preset(g, "hand_steadiness", "Steadiness")
-        g = Group(l, "Clicking and dragging")
+    def _hand_basics(self, l: QVBoxLayout) -> None:
+        g = self._mode_group(l, "hand", "Hand gestures")
+        self._preset(g, "hand_steadiness", "Steadiness", "Extra steady helps with tremor.")
+        self._preset(g, "pinch", "How to pinch", "Easy: a light pinch clicks. Firm: fewer accidental clicks.")
+        self._preset(g, "scroll_speed", "Scroll speed")
+
+    def _hand_more(self, l: QVBoxLayout) -> None:
+        g = self._mode_group(l, "hand", "More for hand gestures")
+        self._preset(g, "hand_reach", "Arm movement", "How far the arm moves to cross the screen.")
         self._check(g, "click_enabled", "Pinch to click", "Thumb and index finger together.")
-        self._preset(g, "pinch", "Pinch sensitivity")
         self._check(g, "drag_enabled", "Pinch and hold to drag")
         self._preset(g, "drag_hold", "How long to hold before dragging")
-        g = Group(l, "Scrolling")
         self._check(g, "scroll_enabled", "Scroll with two fingers", "Index and middle up, then move up or down.")
-        self._preset(g, "scroll_speed", "Scroll speed")
-        self._check(g, "scroll_reverse", "Reverse direction")
-        return self._done(page, l)
+        self._check(g, "scroll_reverse", "Reverse the scroll direction")
+        box = ui_theme.ToggleSwitch()
+        box.setAccessibleName("Hide gesture")
+        box.toggled.connect(self._hide_toggled)
+        self.controls["hide_gesture_enabled"] = box
+        g.row("Hide gesture", "Holding up only the middle finger stops tracking and puts Finger Mouse away.", box)
 
-    def _eye_page(self) -> QWidget:
-        page, l = self._page("Eye gaze (beta)", "Look where the pointer should go. Needs calibrating, and works "
-                                                "best with the head fairly still and facing the camera.")
-        self._mode_row(l, "eye")
-        g = Group(l, "Calibration")
+    def _eye_basics(self, l: QVBoxLayout) -> None:
+        g = self._mode_group(l, "eye", "Eye gaze (beta)")
         self.calibrate_button = self._button("Calibrate…", self.main.open_calibration, "eye", accent=True)
         self.recentre_button = self._button("Re-centre", self.main.open_recentre, "refresh")
-        self.recentre_button.setToolTip("Drifted since calibrating? Look at one dot for a second to fix it.")
-        self.calibration_status = g.row("Not calibrated yet", "About half a minute. Needs eye gaze running.",
-                                        self.calibrate_button, self.recentre_button).title_label
-        g = Group(l, "Clicking")
+        row = g.row("Not calibrated yet", "About half a minute.", self.calibrate_button, self.recentre_button)
+        self.calibration_status, self.calibration_hint = row.title_label, row.hint_label
         self._choice(g, "eye_click_mode", "Click by",
-                     [("dwell", "Holding the gaze still (recommended)"), ("blink", "A deliberate blink"),
-                      ("both", "Either one")])
-        self._preset(g, "eye_click_speed", "Click timing")
-        g = Group(l, "Moving")
+                     [("dwell", "Looking still"), ("blink", "Blinking"), ("both", "Either one")],
+                     "Looking still suits most people.")
+        self._preset(g, "eye_click_speed", "Click timing", "Patient waits longer before it clicks.")
+
+    def _eye_more(self, l: QVBoxLayout) -> None:
+        g = self._mode_group(l, "eye", "More for eye gaze")
         self._preset(g, "eye_steadiness", "Steadiness")
         self._snap_row(g)
-        return self._done(page, l)
 
-    def _pointer_page(self) -> QWidget:
-        page, l = self._page("Pointer", "How the pointer looks and which screen it covers. These apply to every "
-                                        "way of steering.")
-        g = Group(l)
-        self._choice(g, "screen", "Screen", [("primary", "Main screen"), ("all", "All screens together")])
-        self._check(g, "show_halo", "Show the halo", "A ring around the pointer so it's easy to find.")
-        self._check(g, "show_mini_window", "Camera in the corner",
-                    "A small camera window stays on top while you use other apps.")
+    def _pointer_more(self, l: QVBoxLayout) -> None:
+        g = Group(l, "Pointer")
+        self._check(g, "show_halo", "Show the pointer ring")
+        self._choice(g, "halo_color", "Ring colour",
+                     [("auto", "Automatic"), ("yellow", "Yellow"), ("blue", "Blue"), ("pink", "Pink")],
+                     "Automatic changes with each click, drag and scroll.")
+        self._choice(g, "screen", "Screen", [("primary", "Main screen"), ("all", "All screens")])
         self._check(g, "pause_on_physical_mouse", "Pause while the real mouse moves",
                     "Someone helping can take over with the mouse or trackpad at any time.")
         g.row("System pointer size", "The pointer itself is sized in the system's own settings.",
               self._button("Open system settings", self.main.open_system_cursor_settings, "monitor"))
-        return self._done(page, l)
 
-    def _camera_page(self) -> QWidget:
-        page, l = self._page("Camera", "Phone apps such as DroidCam or Iriun, and Continuity Camera on a Mac, "
-                                       "appear here as ordinary cameras.")
-        g = Group(l)
-        self.camera_combo = QComboBox()
+    def _camera_more(self, l: QVBoxLayout) -> None:
+        g = Group(l, "Camera")
+        self.camera_combo = ui_theme.Combo()
         self.camera_combo.setAccessibleName("Camera")
         self.camera_combo.currentIndexChanged.connect(self._camera_chosen)
-        g.row("Camera", "Automatic tries real cameras before virtual ones.", self.camera_combo,
+        g.row("Camera", "Automatic tries real cameras first. Phone apps such as DroidCam or Iriun, and Continuity "
+              "Camera on a Mac, show here too.", self.camera_combo,
               self._button("Refresh", self.main.refresh_cameras, "refresh"), stack=True)
 
         self.stream_url = QLineEdit()
@@ -1247,39 +1370,90 @@ class SettingsPanel(QWidget):
         self.stream_error = QLabel()
         self.stream_error.setObjectName("error")
         self.stream_row.layout().addWidget(self.stream_error)
-
-        self.camera_info = QLabel("Start tracking to see what the camera delivers.")
-        self.camera_info.setObjectName("rowHint")
-        self.camera_info.setWordWrap(True)
-        info_row = g.row("What it delivers", "")
-        info_row.layout().itemAt(0).layout().addWidget(self.camera_info)
         self._check(g, "mirror", "Mirror the picture", "Move right and the pointer goes right.")
-        return self._done(page, l)
 
-    def _caregiver_page(self) -> QWidget:
-        page, l = self._page("Caregiver", "For whoever sets Finger Mouse up. Lock it so the settings can't be "
-                                          "changed by accident, and leave a note for the next person who helps.")
-        g = Group(l, "Lock")
+    def _computer_more(self, l: QVBoxLayout) -> None:
+        g = Group(l, "This computer")
+        self.login_switch = ui_theme.ToggleSwitch()
+        self.login_switch.setAccessibleName("Start with the computer")
+        self.login_switch.toggled.connect(self._login_toggled)
+        g.row("Start with the computer", "Finger Mouse opens and starts by itself, so nobody has to press Start.",
+              self.login_switch)
+        g.row("Restore defaults", "Every setting goes back to how it was when installed. Taught signs, the eye "
+              "calibration and the caregiver lock are kept.",
+              self._button("Restore defaults…", self._restore_defaults))
+
+    def _login_toggled(self, on: bool) -> None:
+        if self._loading:
+            return
+        try:
+            start_at_login.enable() if on else start_at_login.disable()
+        except OSError as exc:
+            log.warning("Start at login: %s", exc)
+            self.load(self.main.settings)
+            QMessageBox.warning(self.main, "Couldn't change that",
+                                "The computer didn't let Finger Mouse change what opens when it starts.")
+            return
+        self.main.change_settings(start_at_login=on)
+
+    # -- the Help page --------------------------------------------------------------
+    def _help_page(self) -> QWidget:
+        page, l = self._page("Help", "For whoever is helping the person who uses Finger Mouse.")
+        g = Group(l, "If something isn't right")
+        g.row("It can't see the person", "Put light on their face or hand, not behind them, and have them face "
+              "the camera. Set up shows whether it works.",
+              self._button("Open Set up", lambda: self.main.open_page("setup")))
+        self.drift_row = g.row("The pointer sits off to one side", "Re-centre while they look straight ahead.",
+                               self._button("Re-centre", self._recentre, "refresh"))
+        g.row("How to stop it", HOW_TO_STOP)
+
+        g = Group(l, "Caregiver lock")
         self.lock_switch = ui_theme.ToggleSwitch()
         self.lock_switch.setAccessibleName("Caregiver lock")
         self.lock_switch.toggled.connect(self._lock_toggled)
-        g.row("Caregiver lock", "Only Home shows. To get back to setup, press and hold Caregiver at the bottom "
-                                "of the sidebar for 3 seconds.", self.lock_switch)
+        g.row("Caregiver lock", "Only Home shows, so settings can't be changed by accident. To get back, press and "
+                                "hold Caregiver at the bottom of the sidebar for 3 seconds.", self.lock_switch)
         self.pin_button = self._button("Set a PIN…", self._set_pin)
         self.pin_remove = self._button("Remove PIN", self._remove_pin)
         self.pin_row = g.row("PIN (optional)", "Also asks for a PIN after the hold. Pick one the person using "
                              "Finger Mouse doesn't know.", self.pin_button, self.pin_remove)
+
         g = Group(l, "Handover note")
         self.summary = QLabel()
         self.summary.setObjectName("summary")
         self.summary.setWordWrap(True)
         self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        copy = self._button("Copy note", self._copy_summary, "copy")
+        self.copy_button = self._button("Copy note", self._copy_summary, "copy")
         row = g.row("How this person uses Finger Mouse", "Paste it into a care plan, an email or a sticky note.",
                     stack=True)
         row.layout().addWidget(self.summary)
-        row.layout().addWidget(copy, 0, Qt.AlignmentFlag.AlignLeft)
-        return self._done(page, l)
+        row.layout().addWidget(self.copy_button, 0, Qt.AlignmentFlag.AlignLeft)
+
+        g = Group(l, "Updates and reporting a problem")
+        self._check(g, "check_for_updates", "Tell me when a new version is out",
+                    "Checks GitHub once when the app opens. Nothing installs by itself.")
+        self._check(g, "show_diagnostics", "Show diagnostics", "Frame rates and timings under the picture on Home.")
+        self.camera_info = QLabel()
+        self.camera_info.setObjectName("rowHint")
+        self.camera_info.setWordWrap(True)
+        info_row = g.row("What the camera delivers")
+        info_row.layout().itemAt(0).layout().addWidget(self.camera_info)
+        self._check(g, "verbose_logging", "Detailed logging", "Useful when reporting a problem.")
+        g.row("Log files", "", self._button("Open the log folder", lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(self.main.log_dir)))))
+        about = QLabel(f"{APP_NAME} {APP_VERSION} · {PUBLISHER} · <a href='{SOURCE_URL}'>source code</a>")
+        about.setOpenExternalLinks(True)
+        about.setObjectName("footnote")
+        l.addSpacing(12)
+        l.addWidget(about)
+        l.addStretch(1)
+        return page
+
+    def _recentre(self) -> None:
+        if self.main.settings.tracking_mode == "eye":
+            self.main.open_recentre()
+        else:
+            self.main.recentre_head()
 
     def update_caregiver(self) -> None:
         s = self.main.settings
@@ -1307,35 +1481,9 @@ class SettingsPanel(QWidget):
 
     def _copy_summary(self) -> None:
         QGuiApplication.clipboard().setText(self.main.setup_summary())
-        self.main.flash_footnote("Handover note copied.")
-
-    def _advanced_page(self) -> QWidget:
-        page, l = self._page("Advanced", "For checking and reporting problems.")
-        g = Group(l, "If something isn't right")
-        self._check(g, "head_swap_winks", "Swap left and right winks",
-                    "Only if winks come out the wrong way round.")
-        box = ui_theme.ToggleSwitch()
-        box.setAccessibleName("Hide gesture")
-        box.toggled.connect(self._hide_toggled)
-        self.controls["hide_gesture_enabled"] = box
-        g.row("Hide gesture", "In hand gestures, holding up only the middle finger stops tracking and puts "
-                              "Finger Mouse away.", box)
-        self._check(g, "show_diagnostics", "Show diagnostics", "Frame rates, timings and stalls under the preview.")
-        g = Group(l, "Help and updates")
-        self._check(g, "verbose_logging", "Detailed logging", "Useful when reporting a problem.")
-        g.row("Log files", "", self._button("Open the log folder", lambda: QDesktopServices.openUrl(
-            QUrl.fromLocalFile(str(self.main.log_dir)))))
-        self._check(g, "check_for_updates", "Tell me when a new version is out",
-                    "Checks GitHub once when the app opens. Nothing installs by itself.")
-        g = Group(l, "Reset")
-        g.row("Restore defaults", "Every setting goes back to how it was when installed. Taught signs are kept.",
-              self._button("Restore defaults…", self._restore_defaults))
-        about = QLabel(f"{APP_NAME} {APP_VERSION} · {PUBLISHER} · <a href='{SOURCE_URL}'>source code</a>")
-        about.setOpenExternalLinks(True)
-        about.setObjectName("footnote")
-        l.addSpacing(12)
-        l.addWidget(about)
-        return self._done(page, l)
+        self.copy_button.setText("  Copied")          # said where they're looking
+        announce(self.copy_button, "Handover note copied")
+        QTimer.singleShot(3000, lambda: self.copy_button.setText("  Copy note"))
 
     # -- state ------------------------------------------------------------------
     def _register(self, key: str, control: Any) -> None:
@@ -1351,17 +1499,13 @@ class SettingsPanel(QWidget):
         self._loading = True
         for key, control in list(self.controls.items()) + self.twins:
             value = getattr(s, key)
-            if isinstance(control, tuple):
-                slider, label, fmt = control
-                slider.setValue(int(value))
-                label.setText(fmt.format(int(value)))
-            elif isinstance(control, QCheckBox):
+            if isinstance(control, QCheckBox):
                 control.setChecked(bool(value))
-            elif isinstance(control, QComboBox):
-                i = control.findData(value)
-                control.setCurrentIndex(max(0, i))
-        for name, combo in self.presets:
-            self._show_preset(name, combo)
+            else:
+                control.set_value(value)
+        for name in {name for name, _choices in self.presets}:
+            self._show_preset(name)
+        self.login_switch.setChecked(s.start_at_login)
         self.stream_url.setText(s.stream_url)
         self.populate_cameras()
         self.update_camera_info()
@@ -1372,12 +1516,14 @@ class SettingsPanel(QWidget):
         self._loading = was
 
     def update_modes(self) -> None:
+        """Only the way of steering in use has its settings on the page."""
         current = self.main.settings.tracking_mode
-        for mode, (label, use) in self.mode_rows.items():
-            in_use = mode == current
-            label.setText(f"{MODE_NAMES[mode]} is the way of steering in use." if in_use
-                          else f"In use now: {MODE_NAMES[current].lower()}.")
-            use.setVisible(not in_use)
+        self.mode_label.setText(f"Steering with: {MODE_NAMES[current].lower()}")
+        for mode, box in self.mode_groups:
+            box.setVisible(mode == current)
+        drifts = current in ("head", "eye")
+        self.drift_row.setVisible(drifts)
+        self.drift_row.sep_line.setVisible(drifts)
 
     def _set(self, key: str, value: Any) -> None:
         if self._loading:
@@ -1397,12 +1543,16 @@ class SettingsPanel(QWidget):
         combo.addItem("Phone or network stream (experimental)…", "url")
         i = combo.findData(self.main.settings.camera)
         combo.setCurrentIndex(max(0, i))
-        self.stream_row.setVisible(self.main.settings.camera == "url")
+        self._show_stream_row(self.main.settings.camera == "url")
         self._loading = was
+
+    def _show_stream_row(self, on: bool) -> None:
+        self.stream_row.setVisible(on)
+        self.stream_row.sep_line.setVisible(on)
 
     def _camera_chosen(self, _i: int) -> None:
         value = self.camera_combo.currentData()
-        self.stream_row.setVisible(value == "url")
+        self._show_stream_row(value == "url")
         if value == "url" and not self.main.settings.stream_url:
             self.stream_url.setFocus()
             return   # wait for an address before switching
@@ -1430,7 +1580,9 @@ class SettingsPanel(QWidget):
         ready = self.main.is_tracking() and self.main.settings.tracking_mode == "eye"
         self.calibrate_button.setEnabled(ready)
         self.recentre_button.setEnabled(ready and calibrated)
-        self.calibrate_button.setToolTip("" if ready else "Switch to eye gaze and press Start first.")
+        self.calibration_hint.setText("Press Start on Home first." if not ready else
+                                      "If the pointer drifts, Re-centre fixes it in a second." if calibrated else
+                                      "About half a minute.")
 
     def _hide_toggled(self, on: bool) -> None:
         if self._loading:
@@ -1465,15 +1617,9 @@ class SettingsPanel(QWidget):
             s = self.main.settings
             self.main.replace_settings(Settings().copy(
                 caregiver_lock=s.caregiver_lock, caregiver_pin=s.caregiver_pin,
-                eye_calibration=s.eye_calibration, eye_reference=s.eye_reference))
+                eye_calibration=s.eye_calibration, eye_reference=s.eye_reference,
+                start_at_login=s.start_at_login))
             self.load(self.main.settings)
-
-    def refresh_icons(self) -> None:
-        c = ui_theme.colors()
-        for b in self.findChildren(QPushButton):
-            name = getattr(b, "icon_name", "")
-            if name:
-                b.setIcon(ui_theme.icon(name, c["on_accent"] if b.objectName() == "accent" else c["text"], 16))
 
 
 class PinDialog(QDialog):
@@ -1558,6 +1704,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.log_dir = log_dir
         self.settings = app_settings.load()
+        ui_theme.set_look(self.settings.text_size, self.settings.high_contrast)
         self.cameras: list[CameraInfo] = []
         self.capabilities: Optional[CameraCapabilities] = None
         self.engine: Optional[TrackingEngine] = None
@@ -1579,11 +1726,16 @@ class MainWindow(QMainWindow):
         self.watchdog = Watchdog()
         self.watchdog.watch(Heartbeat("ui", self._ui_busy_since, 0.6, "window not responding"))
         self.watchdog.start()
-        self.mini = MiniWindow(self.show_window)
+        self.mini = MiniWindow(self.show_window, lambda corner, screen: self.change_settings(
+            mini_corner=corner, mini_screen=screen))
+        self.mini.configure(self.settings.mini_size, self.settings.mini_corner, self.settings.mini_screen)
+        self._lost_since: Optional[float] = None     # when the person went out of view
+        self._said_lost = False
+        self._open_tries = 0                         # start_by_itself(): goes at finding a camera left
 
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION}")
         self.setWindowIcon(app_icon())
-        self.setMinimumSize(900, 640)
+        self.setMinimumSize(900, 600)
         self.resize(1080, 780)
         self._build()
         self._apply_style()
@@ -1656,7 +1808,7 @@ class MainWindow(QMainWindow):
         # -- sidebar ------------------------------------------------------------
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(256)
+        self.sidebar = sidebar
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(12, 18, 12, 14)
         side.setSpacing(2)
@@ -1687,10 +1839,6 @@ class MainWindow(QMainWindow):
 
         add_nav("home", "home", "Home", self._build_home())
         add_nav("setup", "setup", "Set up", self._build_setup())
-        self.settings_label = QLabel("Settings")
-        self.settings_label.setObjectName("secondary")
-        self.settings_label.setContentsMargins(14, 14, 0, 4)
-        side.addWidget(self.settings_label)
         self.settings_panel = SettingsPanel(self)
         for key, icon_name, text in SettingsPanel.PAGES:
             add_nav(key, icon_name, text, self.settings_panel.pages[key])
@@ -1713,7 +1861,6 @@ class MainWindow(QMainWindow):
         outer.addWidget(sidebar)
         outer.addWidget(self.stack, 1)
         self.setCentralWidget(central)
-        self.nav[self.settings.tracking_mode].set_badge("In use")
         self._apply_lock()
         self.open_page("home")
 
@@ -1743,16 +1890,15 @@ class MainWindow(QMainWindow):
         self.status = QLabel("Press Start to control the pointer.")
         self.status.setObjectName("status")
         self.status.setWordWrap(True)
-        self.status.setAccessibleName("Status")
         line.addWidget(self.chip, 0, Qt.AlignmentFlag.AlignTop)
         line.addWidget(self.status, 1)
-        grid.addLayout(line, 1, 1)
+        grid.addLayout(line, 1, 1, 1, 2)      # the full width: at large text sizes it needs it
         self.start_button = QPushButton("Start")
         self.start_button.setObjectName("bigToggle")
         self.start_button.setProperty("running", False)
         self.start_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.start_button.clicked.connect(self.toggle_tracking)
-        grid.addWidget(self.start_button, 0, 2, 2, 1, Qt.AlignmentFlag.AlignVCenter)
+        grid.addWidget(self.start_button, 0, 2, Qt.AlignmentFlag.AlignTop)
         rule = QFrame()
         rule.setObjectName("rowLine")
         grid.addWidget(rule, 2, 0, 1, 3)
@@ -1856,6 +2002,7 @@ class MainWindow(QMainWindow):
             number.setFixedSize(28, 28)
             heading = QLabel(name)
             heading.setObjectName("stepTitle")
+            heading.setWordWrap(True)
             state = QLabel()
             state.setObjectName("stepState")
             head.addWidget(number)
@@ -1880,7 +2027,7 @@ class MainWindow(QMainWindow):
         body = step(1, "Choose the camera", "Pick the webcam that faces the person. Automatic tries real "
                                             "cameras first.")
         row = QHBoxLayout()
-        self.camera_combo = QComboBox()
+        self.camera_combo = ui_theme.Combo()
         self.camera_combo.setAccessibleName("Camera")
         self.camera_combo.setMinimumWidth(240)
         self.camera_combo.currentIndexChanged.connect(self._quick_camera)
@@ -1967,12 +2114,12 @@ class MainWindow(QMainWindow):
                                                    "turn on the lock if you like, and copy a note for the next "
                                                    "person who helps.")
         row = QHBoxLayout()
-        self.tune_button = QPushButton()
+        self.tune_button = QPushButton("Open settings")
         self.tune_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.tune_button.clicked.connect(lambda: self.open_page(self.settings.tracking_mode))
+        self.tune_button.clicked.connect(lambda: self.open_page("settings"))
         handover = QPushButton("Caregiver lock and note")
         handover.setCursor(Qt.CursorShape.PointingHandCursor)
-        handover.clicked.connect(lambda: self.open_page("caregiver"))
+        handover.clicked.connect(lambda: self.open_page("help"))
         row.addWidget(self.tune_button)
         row.addWidget(handover)
         row.addStretch(1)
@@ -1991,7 +2138,7 @@ class MainWindow(QMainWindow):
         for i in range(self.stack.count()):
             if self.stack.widget(i).property("page_key") == key:
                 self.stack.setCurrentIndex(i)
-        if key == "caregiver" and self.settings_panel is not None:
+        if key == "help" and self.settings_panel is not None:
             self.settings_panel.update_caregiver()
 
     def current_page(self) -> str:
@@ -2004,7 +2151,6 @@ class MainWindow(QMainWindow):
         locked_out = self._locked_out()
         for key, button in self.nav.items():
             button.setVisible(key == "home" or not locked_out)
-        self.settings_label.setVisible(not locked_out)
         self.unlock_button.setVisible(locked_out)
         self.relock_button.setVisible(self.settings.caregiver_lock and self._unlocked)
         if locked_out and self.current_page() != "home":
@@ -2073,7 +2219,7 @@ class MainWindow(QMainWindow):
         elif s.tracking_mode == "eye":
             lines.append("Click: " + {"dwell": "hold the gaze still.", "blink": "a deliberate blink.",
                                       "both": "hold the gaze still or blink."}[s.eye_click_mode])
-            lines.append("If the pointer drifts: Settings, Eye gaze, Re-centre.")
+            lines.append("If the pointer drifts: Help, Re-centre.")
         else:
             lines.append("Point with the index finger. Pinch to click, pinch and hold to drag, two fingers up to scroll.")
         camera = next((c.display_name for c in self.cameras if c.id == s.camera), None)
@@ -2138,7 +2284,6 @@ class MainWindow(QMainWindow):
             self.setup_action.setText(action)
             self.setup_action.setEnabled(tracking)
             self.setup_action.setToolTip("" if tracking else "Press Start first.")
-        self.tune_button.setText(f"{MODE_NAMES[mode]} settings")
 
     def _step_state(self, n: int, done: bool, text: str) -> None:
         number, state = self.steps[n]
@@ -2205,9 +2350,13 @@ class MainWindow(QMainWindow):
         self.subtitle.setText(text)
 
     def _apply_style(self) -> None:
-        sheet = ui_theme.stylesheet()
-        self.setStyleSheet(sheet)
+        ui_theme.apply_app_font(QApplication.instance())
+        self.setStyleSheet(ui_theme.stylesheet())
+        self.sidebar.setFixedWidth(min(ui_theme.px(256), 310))
         c = ui_theme.colors()
+        for choices in self.findChildren(ui_theme.Choices):
+            choices.refresh()
+            choices.updateGeometry()
         for b in self.findChildren(QPushButton):
             name = getattr(b, "icon_name", "")
             if name:
@@ -2216,6 +2365,9 @@ class MainWindow(QMainWindow):
             name = pic.property("icon_name")
             if name:
                 pic.setPixmap(ui_theme.icon_pixmap(str(name), c["text"], int(pic.property("icon_size") or 22)))
+        for n, (number, _state) in self.steps.items():
+            number.setProperty("done", None)          # redraw the ticks in the new colours
+        self._update_setup()
         self._style_toggles()
         self._update_preview_empty()
         self._set_status(*self._state, force=True)
@@ -2266,6 +2418,15 @@ class MainWindow(QMainWindow):
         self.save_timer.start()
         self.overlay.set_diameter(halo_diameter(new))
         self.diag.setVisible(new.show_diagnostics)
+        if (new.text_size, new.high_contrast) != (old.text_size, old.high_contrast):
+            ui_theme.set_look(new.text_size, new.high_contrast)
+            self._apply_style()
+        if any(getattr(new, k) != getattr(old, k) for k in
+               ("text_size", "high_contrast", "mini_size", "mini_corner", "mini_screen")):
+            self.mini.configure(new.mini_size, new.mini_corner, new.mini_screen)
+        if new.mini_corner != old.mini_corner and self.settings_panel is not None:
+            self.settings_panel.controls["mini_corner"].set_value(new.mini_corner)      # it was dragged there
+        self.shrink_button.setVisible(self.is_tracking() and new.show_mini_window)
         if new.verbose_logging != old.verbose_logging:
             logging.getLogger().setLevel(logging.DEBUG if new.verbose_logging else logging.INFO)
         if any(getattr(new, k) != getattr(old, k)
@@ -2276,12 +2437,10 @@ class MainWindow(QMainWindow):
                 self.settings_panel.update_calibration_status()
                 self.settings_panel.update_sign_status()
                 self.settings_panel.update_modes()
-            for key, button in self.nav.items():
-                button.set_badge("In use" if key == new.tracking_mode else "")
             self._set_status(*self._state, force=True)
         if new.caregiver_lock != old.caregiver_lock:
             self._apply_lock()
-        if self.settings_panel is not None and self.current_page() == "caregiver":
+        if self.settings_panel is not None and self.current_page() == "help":
             self.settings_panel.update_caregiver()
         self._update_setup()
         if new.camera != old.camera:
@@ -2297,10 +2456,10 @@ class MainWindow(QMainWindow):
             self._measure_screen()
 
     def open_settings(self, page: Optional[str] = None) -> None:
-        """Show a settings page; by default the one for the way of steering in use."""
+        """Show the settings, freshly loaded, or another page."""
         self.settings_panel.load(self.settings)
         self.show_window()
-        self.open_page(page or self.settings.tracking_mode)
+        self.open_page(page or "settings")
 
     def _without_the_pointer(self, dialog_of) -> Optional[QDialog]:
         """Run a set-up screen while the gaze moves and clicks nothing: the old
@@ -2405,6 +2564,25 @@ class MainWindow(QMainWindow):
             self.settings_panel.populate_cameras()
         self._update_setup()
         self._update_preview_empty()
+        if self._open_tries:
+            self._start_by_itself()
+
+    def start_by_itself(self) -> None:
+        """Opened with the computer (start_at_login): start as soon as a camera
+        shows up, which can take a while after signing in, then step aside."""
+        self._open_tries = 12
+
+    def _start_by_itself(self) -> None:
+        self._open_tries -= 1
+        if not self.cameras and self.settings.camera != "url" and self._open_tries:
+            QTimer.singleShot(5000, self.refresh_cameras)
+            return
+        self._open_tries = 0
+        if self.is_tracking():
+            return
+        self.start_tracking()
+        if self.is_tracking() and self.settings.show_mini_window:
+            self.showMinimized()
 
     def _select_quick_camera(self) -> None:
         combo = self.camera_combo
@@ -2531,6 +2709,7 @@ class MainWindow(QMainWindow):
         self.capabilities = None
         self.overlay.hide()
         self.mini.hide()
+        self._lost_since, self._said_lost = None, False
         self.shrink_button.setVisible(False)
         self._style_toggles()
         if self.tray:
@@ -2590,6 +2769,7 @@ class MainWindow(QMainWindow):
         view = engine.view
         engine.preview_width = self.preview.width()
         self._update_mini(view)
+        self._watch_for_person(view, now)
         if view.preview is not None and view.preview_seq != self._preview_seq:
             self._preview_seq = view.preview_seq
             h, w = view.preview.shape[:2]
@@ -2604,7 +2784,8 @@ class MainWindow(QMainWindow):
 
         if (view.cursor and view.tracked and self.settings.show_halo
                 and view.gesture not in ("paused", "no_hand", "no_face", "uncalibrated")):
-            self.overlay.set_color(QColor(GESTURE_COLORS.get(view.gesture, "#22d3ee")))
+            self.overlay.set_color(QColor(HALO_COLORS.get(self.settings.halo_color)
+                                          or GESTURE_COLORS.get(view.gesture, "#22d3ee")))
             self.overlay.place(native_to_logical(*view.cursor))
         elif self.overlay.isVisible():
             self.overlay.hide()
@@ -2634,24 +2815,42 @@ class MainWindow(QMainWindow):
                 + (f"\n⚠ stalled: {stall}" if stall else ""))
 
     def _update_mini(self, view: Any) -> None:
-        """The corner window shows whenever we're tracking and another app is in front."""
-        away = (self.isMinimized() or not self.isVisible()
-                or QGuiApplication.applicationState() != Qt.ApplicationState.ApplicationActive)
-        want = self.settings.show_mini_window and away and QApplication.activeModalWidget() is None
+        """The corner camera shows the whole time we're tracking, except over our own set-up screens."""
+        want = self.settings.show_mini_window and QApplication.activeModalWidget() is None
+        if want:
+            away = (self.isMinimized() or not self.isVisible()
+                    or QGuiApplication.applicationState() != Qt.ApplicationState.ApplicationActive)
+            self.mini.show_button(away)
+            # the same words and colour as Home, so a notice ("You moved the mouse…") shows here too
+            self.mini.show_status(self._state[1], ui_theme.tone(self._state[0]))
         if want != self.mini.isVisible():
             if want:
                 self.mini.place_in_corner()
             self.mini.setVisible(want)
-        if want:
-            text = view.position_hint or view.label
-            if self.mini.status.text() != text:
-                self.mini.status.setText(text)
+
+    def _watch_for_person(self, view: Any, now: float) -> None:
+        """With sounds on: one when the camera loses the person, one when it finds them again."""
+        if view.camera_state != "connected" or QApplication.activeModalWidget() is not None:
+            return
+        if view.tracked:
+            if self._said_lost:
+                self._sound("found")
+            self._lost_since, self._said_lost = now, False
+        elif self._lost_since is not None and not self._said_lost and now - self._lost_since > 2.0:
+            self._said_lost = True            # only after they've been seen once, and not for a blink of a moment
+            self._sound("lost")
+
+    def _sound(self, name: str) -> None:
+        if self.settings.sounds:
+            sounds.play(name)
 
     def _on_engine_event(self, kind: str, payload: Any) -> None:
         if kind == "fatal":
             self._fatal = str(payload)
             log.error("Tracking stopped: %s", payload)
             self.stop_tracking()
+            if self.isMinimized():
+                self.show_window()      # the corner camera is about to go: say what went wrong
         elif kind == "hide_requested":
             self._hide_from_gesture(str(payload))
         elif kind == "camera" and payload and payload[0] == "error":
@@ -2666,6 +2865,8 @@ class MainWindow(QMainWindow):
             self._show_notice("paused", f"The system refused a pointer action: {message}")
         elif kind == "override":
             self._show_notice("paused", message, 1.5)
+        elif kind == "clicked":
+            self._sound("click")
 
     def _show_notice(self, chip: str, text: str, seconds: float = 4.0) -> None:
         """A message that stays up for a few seconds over the live gesture text."""
@@ -2702,7 +2903,9 @@ class MainWindow(QMainWindow):
         if not changed:
             return
         c = ui_theme.colors()
-        self.headline.setText(headline)
+        if self.headline.text() != headline:
+            self.headline.setText(headline)
+            announce(self.headline, headline if text in ("", headline) else f"{headline}. {text}")
         self.state_disc.set_state(what, icon_name)
         self.chip.setText(names.get(gesture, "Tracking"))
         self.chip.setStyleSheet(f"background: {c[what + '_bg']}; color: {c[what]};")
@@ -2919,6 +3122,13 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)   # hiding to the tray must not quit
     window = MainWindow(log_dir)
     window.show()
+    if window.settings.start_at_login:
+        try:
+            start_at_login.enable()     # keep it pointing at this copy after an update or a move
+        except OSError as exc:
+            log.warning("Start at login: %s", exc)
+    if start_at_login.START_FLAG in args:
+        window.start_by_itself()
     return app.exec()
 
 

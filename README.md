@@ -22,7 +22,7 @@ latest [release](https://github.com/Code-A-Difference/Finger-Tracking-Mouse/rele
 
 Once installed, Finger Mouse works without the internet. When there is a
 connection it asks GitHub once, at startup, whether a newer version is out;
-turn that off under **Advanced**. Nothing about you is sent.
+turn that off under **Help**. Nothing about you is sent.
 
 ## Using it
 
@@ -36,8 +36,9 @@ turn that off under **Advanced**. Nothing about you is sent.
 | Hold Esc for a second (Windows) | stop, whichever app you are in |
 | Esc in the Finger Mouse window, or **Stop** there or in the tray menu | stop |
 
-While another app is in front, a small camera window sits in the corner of the
-screen. Drag it anywhere, or turn it off under **Pointer**.
+While Finger Mouse is running, a small camera picture sits in the corner of the
+screen so the person can see themselves, with a line saying what's happening.
+Drag it to another corner, or change its size or turn it off under **Settings**.
 
 **Clicks land where you meant.** As your fingers close, pointer smoothing
 tightens so the pinch itself barely moves the pointer. The click point is
@@ -129,27 +130,26 @@ would. There's no drag gesture in eye mode yet, only clicking.
 The window works like the system's own Settings app, in light or dark to
 match the system. A sidebar holds **Home** (a big status and one Start/Stop
 button, for the person using it), **Set up** (four steps for whoever sets it
-up: camera, way to steer, check it works, fine-tune), and a page for each
-group of settings. Everything applies immediately and is saved to your user
+up: camera, way to steer, check it works, fine-tune), **Settings** and
+**Help**. Everything applies immediately and is saved to your user
 folder (`%APPDATA%\Finger Mouse`, `~/Library/Application Support/Finger
 Mouse`, or `~/.config/Finger Mouse`):
 
-- **Head pointer, Sign language, Hand gestures, Eye gaze:** the settings for
-  each way of steering, with a button to switch to it.
-- **Advanced** also has the optional **hide gesture** (off by default):
-  hold up only your middle finger to stop tracking and hide Finger Mouse to
-  the tray, minimise it, or quit it. It asks for confirmation before it can
-  be turned on, and it never touches other apps.
-- **Pointer:** main screen or all screens, the halo, pausing while the real
-  mouse moves, and a shortcut to the system's own pointer-size setting.
-- **Camera:** see below.
-- **Caregiver:** an optional **lock** (only Home shows; press and hold
-  *Caregiver* at the bottom of the sidebar for 3 seconds, plus an optional
-  PIN, to open setup again) and a **handover note** describing how this
-  person uses Finger Mouse, ready to copy into a care plan or an email.
-- **Advanced:** swapping the winks if they come out the wrong way round, a
-  diagnostics line, detailed logging, the log folder, update notices, and
-  Restore defaults.
+- **Settings** is one page, and only shows what matters for the way of steering
+  in use. Each option is its own button, so one press picks it. It also holds
+  the corner camera (size and corner), text size, high contrast, the size of
+  the ring around the pointer, and optional sounds.
+- **More options**, at the bottom of it, holds the rest: what the mouth and
+  smile do, the ring's colour, which screen, pausing while the real mouse
+  moves, the camera, **Start with the computer** (off by default) and Restore
+  defaults. For hand gestures it has the optional **hide gesture** (off by
+  default): hold up only your middle finger to stop tracking and hide Finger
+  Mouse. It asks before it can be turned on, and never touches other apps.
+- **Help** is for whoever is helping: quick fixes, the optional **caregiver
+  lock** (only Home shows; press and hold *Caregiver* at the bottom of the
+  sidebar for 3 seconds, plus an optional PIN, to open setup again), a
+  **handover note** ready to copy into a care plan or an email, update
+  notices, diagnostics and the log folder.
 
 ### Cameras
 
@@ -181,7 +181,7 @@ virtual ones often come first in the list and show a blank picture.
 
 ## If something goes wrong
 
-Turn on **Advanced → Show diagnostics**. The line under the
+Turn on **Help → Show diagnostics**. The line under the
 preview shows camera frame rate, how old the latest frame is, hand-tracking
 time, tracking frame rate, the window's own frame rate, and the pointer
 queue. If any part stalls, it names which one ("camera read blocked
@@ -225,6 +225,9 @@ checks a setup without a camera.
 | `camera.py` | camera listing, webcam and network-stream sources, capture thread |
 | `pointer_output.py` | output thread; SendInput (Windows), Quartz (macOS), XTest via PyAutoGUI (Linux) |
 | `diagnostics.py` | rotating log file and the stall watchdog |
+| `ui_theme.py` | colours, text sizes, icons, and the switch and choice buttons |
+| `sounds.py` | the optional click, lost and found sounds |
+| `start_at_login.py` | the optional start with the computer, per system |
 | `app_settings.py` | settings: validation, migration from 2.1, atomic saves |
 | `app_version.py` | name, version and publisher, used by the build and installers |
 

@@ -607,9 +607,11 @@ class PointerOutput(threading.Thread):
         elif c.kind == "click":
             b.click(c.x, c.y)
             self._last_set = (c.x, c.y)
+            self.on_event("clicked", "")
         elif c.kind == "right_click":
             b.right_click(c.x, c.y)
             self._last_set = (c.x, c.y)
+            self.on_event("clicked", "")
         elif c.kind == "type":
             b.type_text(c.text)
         elif c.kind == "key":
@@ -619,6 +621,7 @@ class PointerOutput(threading.Thread):
             b.button(True, c.x, c.y)
             self._button_down = True
             self._last_set = (c.x, c.y)
+            self.on_event("clicked", "")
         elif c.kind == "scroll":
             b.wheel(c.amount)
 

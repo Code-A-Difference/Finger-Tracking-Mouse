@@ -306,14 +306,15 @@ Quiet, OS-native, with one loud exception.
 - **Internal Padding:** rows 12px / 18px; the Home status card 20px / 22px; setup steps 16–18px / 20px.
 
 ### Inputs / Fields
-- **Style:** `surface-raised` fill, 1px `stroke-strong`, 6px radius, padding 7px 10px, 14px text. Combo boxes are at least 220px wide with a 16px Lucide chevron.
-- **Sliders:** 4px groove in `stroke-strong`, `accent` fill to the left, a 20px handle drawn as a `surface` dot inside a 5px `accent` ring; 240px wide with the value (muted, 14px) to its left.
+- **Style:** `surface-raised` fill, 1px `stroke-strong`, 6px radius, padding 7px 10px, 14px text. At least 44px tall. Combo boxes are only for the camera list, whose names can't be known in advance; they ignore the scroll wheel.
+- **Choices:** every other setting with options shows them as a row of buttons, at least 44px tall with 8px between, equal widths, at most four. The chosen one is `accent` with `on-accent` semibold text and a 16px tick, so it never rests on colour alone. They sit right of the label when they fit, underneath when they don't, and two to a row when that is still too tight.
+- **Text size and contrast:** every text size is written at Normal and scaled by 1.2 or 1.4 (`px()`); high contrast swaps in `LIGHT_CONTRAST` / `DARK_CONTRAST`, where every word is at 7:1 or better.
 - **Switches:** 44 × 22px track with the word "On" or "Off" to its left. Off is an outlined track in muted ink with a 10px knob; on is a solid `accent` track with a 12px `on-accent` knob.
 - **Focus:** a 2px `focus` (ink) border; custom-painted controls draw a 2px ring 4px outside themselves.
 
 ### Navigation
-- **Sidebar items:** 44px tall, 20px Lucide icon at 14px in, 15px label. Hover and current fill with `select` at 6px radius; the current page also gets a 3 × 16px `accent` pill at the left edge and a semibold label. A short muted note ("In use", 12px) can sit at the right.
-- **Grouping:** Home and Set up first, then a muted "Settings" label, then the eight settings pages.
+- **Sidebar items:** 44px tall, 20px Lucide icon at 14px in, 15px label. Hover and current fill with `select` at 6px radius; the current page also gets a 3 × 16px `accent` pill at the left edge and a semibold label.
+- **Pages:** Home, Set up, Settings, Help. Settings shows one way of steering at a time; rarely needed options open under a full-width "More options" button.
 - **Caregiver lock:** when locked, the sidebar keeps only Home, and a hold button sits at the foot.
 
 ### Mode Tile (signature)

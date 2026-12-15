@@ -39,6 +39,10 @@ HEAD_POINTER_MODES = ("relative", "absolute")
 HEAD_CLICK_MODES = ("wink", "blink")
 HEAD_MOUTH_ACTIONS = ("drag", "scroll", "click", "off")
 HEAD_SMILE_ACTIONS = ("off", "pause", "double_click", "right_click")
+TEXT_SIZES = ("normal", "large", "largest")
+HALO_COLORS = ("auto", "yellow", "blue", "pink")
+MINI_SIZES = ("normal", "small", "large")
+MINI_CORNERS = ("bottom_right", "bottom_left", "top_right", "top_left")
 
 
 @dataclass
@@ -61,7 +65,20 @@ class Settings:
     show_halo: bool = True
     pause_on_physical_mouse: bool = True
 
+    halo_color: str = "auto"         # "auto" changes with what the hand, head or eyes are doing
+
+    # ---- the camera in the corner -------------------------------------
     show_mini_window: bool = True    # small camera window on top of other apps while tracking
+    mini_size: str = "normal"
+    mini_corner: str = "bottom_right"
+    mini_screen: str = ""            # name of the screen it was dragged to; "" = the main one
+
+    # ---- seeing and hearing -------------------------------------------
+    text_size: str = "normal"
+    high_contrast: bool = False
+    sounds: bool = False             # a soft sound on a click, and when the person is lost or found
+
+    start_at_login: bool = False     # open and start tracking when the computer starts (start_at_login.py)
 
     # ---- click & drag -------------------------------------------------
     click_enabled: bool = True
@@ -183,43 +200,51 @@ _CHOICES: dict[str, tuple[str, ...]] = {
     "head_click": HEAD_CLICK_MODES,
     "head_mouth_action": HEAD_MOUTH_ACTIONS,
     "head_smile_action": HEAD_SMILE_ACTIONS,
+    "text_size": TEXT_SIZES,
+    "halo_color": HALO_COLORS,
+    "mini_size": MINI_SIZES,
+    "mini_corner": MINI_CORNERS,
 }
 
 
 # The window offers a few plain choices instead of a slider for every number.
-# Each choice sets one or more settings; the middle one is always the default.
+# Each choice sets one or more settings; "Normal" is always the default.
 PRESETS: dict[str, tuple[tuple[str, dict[str, int]], ...]] = {
+    "halo_size": (("Small", {"halo_size": 24}),
+                  ("Normal", {"halo_size": 36}),
+                  ("Large", {"halo_size": 56}),
+                  ("Largest", {"halo_size": 80})),
     "head_speed": (("Slow", {"head_speed": 30, "head_acceleration": 35}),
                    ("Normal", {"head_speed": 45, "head_acceleration": 50}),
                    ("Fast", {"head_speed": 65, "head_acceleration": 65})),
-    "head_steadiness": (("Quick to respond", {"head_dead_zone": 10, "head_smoothing": 30}),
+    "head_steadiness": (("Quick", {"head_dead_zone": 10, "head_smoothing": 30}),
                         ("Normal", {"head_dead_zone": 20, "head_smoothing": 50}),
-                        ("Extra steady (for tremor)", {"head_dead_zone": 35, "head_smoothing": 70})),
-    "hand_reach": (("Small arm movements", {"reach": 65}),
+                        ("Extra steady", {"head_dead_zone": 35, "head_smoothing": 70})),
+    "hand_reach": (("Small", {"reach": 65}),
                    ("Normal", {"reach": 80}),
-                   ("Larger, more precise movements", {"reach": 95})),
-    "hand_steadiness": (("Quick to respond", {"smoothing": 30}),
+                   ("Large", {"reach": 95})),
+    "hand_steadiness": (("Quick", {"smoothing": 30}),
                         ("Normal", {"smoothing": 50}),
-                        ("Extra steady (for tremor)", {"smoothing": 75})),
-    "pinch": (("Easier to click", {"pinch_threshold": 38, "pinch_release_gap": 14, "click_stability": 1}),
+                        ("Extra steady", {"smoothing": 75})),
+    "pinch": (("Easy", {"pinch_threshold": 38, "pinch_release_gap": 14, "click_stability": 1}),
               ("Normal", {"pinch_threshold": 30, "pinch_release_gap": 14, "click_stability": 2}),
-              ("Fewer accidental clicks", {"pinch_threshold": 24, "pinch_release_gap": 16, "click_stability": 3})),
-    "drag_hold": (("Short hold", {"pinch_hold_ms": 300}),
+              ("Firm", {"pinch_threshold": 24, "pinch_release_gap": 16, "click_stability": 3})),
+    "drag_hold": (("Short", {"pinch_hold_ms": 300}),
                   ("Normal", {"pinch_hold_ms": 420}),
-                  ("Longer hold", {"pinch_hold_ms": 800})),
-    "wink_hold": (("Quick wink", {"head_wink_ms": 130}),
+                  ("Long", {"pinch_hold_ms": 800})),
+    "wink_hold": (("Quick", {"head_wink_ms": 130}),
                   ("Normal", {"head_wink_ms": 200}),
-                  ("Longer (fewer accidental clicks)", {"head_wink_ms": 350})),
+                  ("Long", {"head_wink_ms": 350})),
     "scroll_speed": (("Slow", {"scroll_sensitivity": 20}),
                      ("Normal", {"scroll_sensitivity": 35}),
                      ("Fast", {"scroll_sensitivity": 60})),
     "eye_click_speed": (("Quick", {"eye_dwell_ms": 500, "eye_blink_ms": 200}),
                         ("Normal", {"eye_dwell_ms": 700, "eye_blink_ms": 250}),
                         ("Patient", {"eye_dwell_ms": 1100, "eye_blink_ms": 350})),
-    "eye_steadiness": (("Quick to respond", {"eye_smoothing": 50, "eye_dwell_radius": 3}),
+    "eye_steadiness": (("Quick", {"eye_smoothing": 50, "eye_dwell_radius": 3}),
                        ("Normal", {"eye_smoothing": 65, "eye_dwell_radius": 4}),
                        ("Extra steady", {"eye_smoothing": 80, "eye_dwell_radius": 6})),
-    "sign_speed": (("Careful (fewer mistakes)", {"sign_hold_ms": 900, "sign_confidence": 30}),
+    "sign_speed": (("Careful", {"sign_hold_ms": 900, "sign_confidence": 30}),
                    ("Normal", {"sign_hold_ms": 600, "sign_confidence": 20}),
                    ("Fast", {"sign_hold_ms": 400, "sign_confidence": 15})),
 }

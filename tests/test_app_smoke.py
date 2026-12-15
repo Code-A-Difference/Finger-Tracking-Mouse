@@ -126,16 +126,17 @@ def test_app_tracks_a_hand_from_a_network_stream(stream_url, tmp_path, monkeypat
             window.open_page(key)
             assert window.current_page() == key
             pump(app, 0.05)
-        dict(dialog.presets)["hand_steadiness"].setCurrentIndex(2)      # "Extra steady"
+        dict(dialog.presets)["hand_steadiness"].buttons[2].click()      # "Extra steady"
         assert window.engine.settings.smoothing == 75 or pump(app, 1, lambda: window.engine.settings.smoothing == 75)
         pump(app, 0.8)
         saved = app_settings.load(app_settings.settings_path())
         assert saved.smoothing == 75 and saved.camera == "url"
         assert "via network stream" in dialog.camera_info.text()
 
-        # With another app in front (here: minimised) the camera floats in a corner.
-        window.showMinimized()
+        # The camera floats in a corner the whole time, with a way back when Finger Mouse isn't in front.
         assert pump(app, 3, lambda: window.mini.isVisible()), "no corner window"
+        window.showMinimized()
+        assert pump(app, 3, lambda: window.mini.isVisible() and window.mini.button.isVisible())
         assert pump(app, 3, lambda: not window.mini.picture.pixmap().isNull()), "no picture in the corner"
         window.change_settings(show_mini_window=False)
         assert pump(app, 2, lambda: not window.mini.isVisible())
@@ -144,10 +145,10 @@ def test_app_tracks_a_hand_from_a_network_stream(stream_url, tmp_path, monkeypat
         # The caregiver lock leaves only Home, and a hold (no PIN set) opens setup again.
         window.change_settings(caregiver_lock=True)
         assert window.current_page() == "home" and not window.nav["setup"].isVisibleTo(window)
-        window.open_page("camera")
+        window.open_page("settings")
         assert window.current_page() == "home"
         window._unlock_held()
-        assert window.current_page() == "setup" and window.nav["camera"].isVisibleTo(window)
+        assert window.current_page() == "setup" and window.nav["settings"].isVisibleTo(window)
         window._relock()
         assert window.current_page() == "home"
         assert "Hand gestures" in window.setup_summary()
